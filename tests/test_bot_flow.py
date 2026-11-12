@@ -3,39 +3,22 @@
 from __future__ import annotations
 
 import itertools
-from datetime import datetime
+from datetime import timedelta
 
 import pytest
-from aiogram import Bot
-from aiogram.client.session.base import BaseSession
-from aiogram.methods import (
-    AnswerCallbackQuery,
-    AnswerInlineQuery,
-    CopyMessage,
-    SendDocument,
-    SendPhoto,
-    TelegramMethod,
-)
-from aiogram.types import (
-    CallbackQuery,
-    Chat,
-    Document,
-    InlineQuery,
-    Message,
-    MessageId,
-    PhotoSize,
-    Update,
-    User as TgUser,
-)
+from aiogram.methods import AnswerInlineQuery, CopyMessage, SendDocument, SendMessage
+from aiogram.types import InlineQuery, Update
 from sqlalchemy import select
 
-import bot.main as main_module
 from bot import texts
 from bot.callbacks import (
     AdmCB,
+    AllCB,
     ASjCB,
     BcCB,
     FileCB,
+    FoldCB,
+    MyCB,
     NavCB,
     RegCB,
     ReqCB,
@@ -45,317 +28,325 @@ from bot.callbacks import (
     SubjCB,
     YearCB,
 )
-from bot.config import Config
-from bot.context import AppContext
-from bot.db.base import init_db, make_engine, make_session_maker
-from bot.db.models import APPROVED, PENDING, File, Subject, User
-from bot.drive.sync import SyncService
-from bot.services.delivery import Delivery
-from bot.services.settings import AppSettings
-from tests.test_sync_and_views import FakeDrive
+from bot.db.base import utcnow
+from bot.db.models import APPROVED, PENDING, REJECTED, File, Folder, Subject, User, UserSubject
+from bot.services.notify import notify_new_files
+from bot.services.reports import build_weekly_report
+from tests.fakes import build_app, callback_update, message_update, tg_user
 
 ADMIN = 1000
 STUDENT = 2000
-_ids = itertools.count(1)
-
-
-class FakeSession(BaseSession):
-    def __init__(self) -> None:
-        super().__init__()
-        self.calls: list[TelegramMethod] = []
-
-    async def make_request(self, bot, method, timeout=None):
-        self.calls.append(method)
-        chat = Chat(id=getattr(method, "chat_id", 1) or 1, type="private")
-        msg_kwargs = dict(message_id=next(_ids), date=datetime.now(), chat=chat)
-        if isinstance(method, SendDocument):
-            return Message(**msg_kwargs, document=Document(file_id=f"tg-{next(_ids)}", file_unique_id="u"))
-        if isinstance(method, CopyMessage):
-            return MessageId(message_id=next(_ids))
-        if method.__returning__ is Message:
-            return Message(**msg_kwargs, text="ok")
-        return True
-
-    async def close(self):
-        pass
-
-    async def stream_content(self, *a, **k):  # pragma: no cover
-        yield b""
-
-    def texts_to(self, chat_id: int) -> list[str]:
-        out = []
-        for m in self.calls:
-            if getattr(m, "chat_id", None) == chat_id:
-                out.append(getattr(m, "text", None) or getattr(m, "caption", None) or type(m).__name__)
-        return out
-
-    def last_markup_labels(self) -> list[str]:
-        for m in reversed(self.calls):
-            kb = getattr(m, "reply_markup", None)
-            if kb is not None and hasattr(kb, "inline_keyboard"):
-                return [b.text for row in kb.inline_keyboard for b in row]
-        return []
-
-    def alerts(self) -> list[str]:
-        return [m.text for m in self.calls if isinstance(m, AnswerCallbackQuery) and m.text]
-
-
-class FakeDriveWithDownload(FakeDrive):
-    downloads = 0
-
-    async def download(self, drive_id, mime, name):
-        self.downloads += 1
-        return b"%PDF-1.4 test", name
-
-
-def tg_user(uid: int) -> TgUser:
-    return TgUser(id=uid, is_bot=False, first_name=f"U{uid}", username=f"user{uid}")
-
-
-def message_update(uid: int, text: str | None = None, photo: bool = False) -> Update:
-    n = next(_ids)
-    kwargs = {}
-    if text is not None:
-        kwargs["text"] = text
-        if text.startswith("/"):
-            from aiogram.types import MessageEntity
-
-            kwargs["entities"] = [MessageEntity(type="bot_command", offset=0, length=len(text.split()[0]))]
-    if photo:
-        kwargs["photo"] = [PhotoSize(file_id="card-photo", file_unique_id="p", width=10, height=10)]
-    return Update(
-        update_id=n,
-        message=Message(
-            message_id=n, date=datetime.now(), chat=Chat(id=uid, type="private"), from_user=tg_user(uid), **kwargs
-        ),
-    )
-
-
-def callback_update(uid: int, data, text: str = "screen", photo: bool = False) -> Update:
-    n = next(_ids)
-    msg_kwargs = {"caption": text, "photo": [PhotoSize(file_id="x", file_unique_id="x", width=1, height=1)]} if photo else {"text": text}
-    return Update(
-        update_id=n,
-        callback_query=CallbackQuery(
-            id=str(n),
-            from_user=tg_user(uid),
-            chat_instance="ci",
-            data=data if isinstance(data, str) else data.pack(),
-            message=Message(message_id=n, date=datetime.now(), chat=Chat(id=uid, type="private"), **msg_kwargs),
-        ),
-    )
+OTHER = 3000
+_ids = itertools.count(10_000)
 
 
 @pytest.fixture
-async def app(tmp_path, monkeypatch):
-    errors: list[BaseException] = []
+async def app(tmp_path):
+    a = await build_app(str(tmp_path / "bot.db"), ADMIN)
+    yield a
+    await a.close()
 
-    def capture_errors(dp, ctx):
-        @dp.errors()
-        async def _err(event):
-            errors.append(event.exception)
-            return True
 
-    monkeypatch.setattr(main_module, "register_error_handler", capture_errors)
+async def _approved_student(app, uid=STUDENT, year=4, name="سارة محمد علي", username="sara"):
+    async with app.sm() as s:
+        s.add(User(tg_id=uid, full_name=name, university_id=str(uid), year=year, status=APPROVED, username=username))
+        await s.commit()
 
-    # كل اختبار يبني Dispatcher جديداً: نفك ارتباط الـ routers من الاختبار السابق
-    from bot.handlers import browse, fallback, inline, registration, user_extra
-    from bot.handlers.admin import broadcast, panel, requests, settings as adm_settings, students, subjects
 
-    for mod in (browse, fallback, inline, registration, user_extra, broadcast, panel, requests, adm_settings, students, subjects):
-        mod.router._parent_router = None
+async def _subject(app, code="RQITC732") -> Subject:
+    async with app.sm() as s:
+        return await s.scalar(select(Subject).where(Subject.code == code))
 
-    cfg = Config(
-        _env_file=None,
-        bot_token="42:TEST",
-        admin_ids=str(ADMIN),
-        drive_api_key="k",
-        database_path=str(tmp_path / "bot.db"),
-        subjects_map_path=str(tmp_path / "map.yaml"),
-    )
-    engine = make_engine(cfg.database_path)
-    await init_db(engine)
-    sm = make_session_maker(engine)
-    settings = AppSettings(sm)
-    await settings.load()
-    drive = FakeDriveWithDownload()
-    sync = SyncService(drive, sm, "root", cfg.subjects_map_path)
-    ctx = AppContext(config=cfg, settings=settings, session_maker=sm, drive=drive, sync=sync)
-    ctx.delivery = Delivery(drive, sm, settings)
-    ctx.bot_username = "test_bot"
-    await sync.run()
 
-    session = FakeSession()
-    bot = Bot("42:TEST", session=session)
-    dp = main_module.build_dispatcher(ctx, throttle_rate=0)
-
-    async def feed(update: Update):
-        await dp.feed_update(bot, update)
-        # انتظار المهام الخلفية (إرسال الكل، الإذاعة)
-        import asyncio
-
-        while ctx.background_tasks:
-            await asyncio.gather(*list(ctx.background_tasks))
-        if errors:
-            raise errors[0]
-
-    yield feed, session, ctx, sm, drive
-    await engine.dispose()
+async def _file(app, drive_id="t2") -> File:
+    async with app.sm() as s:
+        return await s.scalar(select(File).where(File.drive_id == drive_id))
 
 
 async def test_registration_approval_and_browsing(app):
-    feed, session, ctx, sm, drive = app
+    feed, session = app.feed, app.session
 
     # غير مسجل: لا يستطيع التصفح
     await feed(message_update(STUDENT, texts.BTN_SUBJECTS))
     assert texts.NOT_REGISTERED in session.texts_to(STUDENT)
 
-    # طلب الانتساب
+    # طلب الانتساب: اسم ← رقم جامعي ← سنة ← تأكيد (بدون صورة)
     await feed(message_update(STUDENT, "/start"))
     assert texts.WELCOME in session.texts_to(STUDENT)
     await feed(callback_update(STUDENT, RegCB(a="begin")))
-    await feed(message_update(STUDENT, "Mohammad Ali"))  # اسم غير عربي
+    await feed(message_update(STUDENT, "Mohammad Ali"))
     assert any("بالأحرف العربية" in t for t in session.texts_to(STUDENT))
     await feed(message_update(STUDENT, "محمد أحمد الخطيب"))
     await feed(message_update(STUDENT, "٢٠٢٤١٢٣"))
     await feed(callback_update(STUDENT, RegCB(a="year", v=4)))
-    await feed(message_update(STUDENT, "not a photo"))
-    await feed(message_update(STUDENT, photo=True))
-    await feed(callback_update(STUDENT, RegCB(a="confirm"), photo=True))
+    assert "✅ تأكيد وإرسال" in session.last_markup_labels()
+    await feed(callback_update(STUDENT, RegCB(a="confirm")))
 
-    async with sm() as s:
+    async with app.sm() as s:
         u = await s.get(User, STUDENT)
         assert (u.status, u.university_id, u.year, u.full_name) == (PENDING, "2024123", 4, "محمد أحمد الخطيب")
-    # الطلب وصل للأدمن كصورة مع زري القبول/الرفض
-    assert any(isinstance(m, SendPhoto) and m.chat_id == ADMIN for m in session.calls)
+
+    # الطلب وصل للأدمن كنص فيه حساب التيليغرام، بدون رقم التعريف
+    req = [m for m in session.calls if isinstance(m, SendMessage) and m.chat_id == ADMIN and "طلب انتساب" in m.text][-1]
+    assert "@user2000" in req.text and "https://t.me/user2000" in req.text
+    assert "🆔" not in req.text and f"<code>{STUDENT}</code>" not in req.text
 
     # قيد المراجعة: ما زال ممنوعاً
     await feed(message_update(STUDENT, texts.BTN_SUBJECTS))
     assert session.texts_to(STUDENT)[-1] == texts.PENDING
 
     # الأدمن يقبل
-    await feed(callback_update(ADMIN, ReqCB(a="ok", uid=STUDENT), photo=True))
-    async with sm() as s:
+    await feed(callback_update(ADMIN, ReqCB(a="ok", uid=STUDENT), text=req.text))
+    async with app.sm() as s:
         assert (await s.get(User, STUDENT)).status == APPROVED
     assert any("تم قبول طلبك" in t for t in session.texts_to(STUDENT))
-    # ضغطة ثانية على القبول لا تكرر
-    await feed(callback_update(ADMIN, ReqCB(a="ok", uid=STUDENT), photo=True))
+    assert "📌 اختر موادك" in session.last_markup_labels()
+    await feed(callback_update(ADMIN, ReqCB(a="ok", uid=STUDENT)))
     assert "تمت معالجة هذا الطلب مسبقاً" in session.alerts()[-1]
 
-    # التصفح: المواد ← سنة الطالب مباشرة
+    # التصفح
+    db2 = await _subject(app)
+    t2 = await _file(app)
     await feed(message_update(STUDENT, texts.BTN_SUBJECTS))
     assert "قواعد معطيات 2" in session.last_markup_labels()
-    async with sm() as s:
-        db2 = await s.scalar(select(Subject).where(Subject.code == "RQITC732"))
-        t2 = await s.scalar(select(File).where(File.drive_id == "t2"))
     await feed(callback_update(STUDENT, NavCB(to="years")))
     await feed(callback_update(STUDENT, YearCB(year=4)))
     await feed(callback_update(STUDENT, SubjCB(id=db2.id)))
     assert "📖 نظري (3)" in session.last_markup_labels()
+    assert "📌 أضف لموادي" in session.last_markup_labels()
     await feed(callback_update(STUDENT, SecCB(sid=db2.id, sec="theory")))
     assert "📕 2_SQL.pdf" in session.last_markup_labels()
 
-    # تحميل ملف: أول مرة من Drive، ثاني مرة من الكاش
+    # تحميل: أول مرة من Drive، ثاني مرة من الكاش
     await feed(callback_update(STUDENT, FileCB(a="g", id=t2.id)))
     await feed(callback_update(STUDENT, FileCB(a="g", id=t2.id)))
     docs = [m for m in session.calls if isinstance(m, SendDocument) and m.chat_id == STUDENT]
-    assert len(docs) == 2 and drive.downloads == 1
-    assert isinstance(docs[1].document, str)  # أُرسل بالـ file_id
+    assert len(docs) == 2 and app.drive.downloads == 1
+    assert isinstance(docs[1].document, str)
 
-    # المفضلة
+    # المفضلة، إرسال الكل، البحث، آخر الإضافات، حسابي
     await feed(callback_update(STUDENT, FileCB(a="f", id=t2.id)))
     await feed(message_update(STUDENT, texts.BTN_FAVS))
     assert any("2_SQL" in x for x in session.last_markup_labels())
-
-    # إرسال كل ملفات القسم
-    await feed(callback_update(STUDENT, f"al:s:{db2.id}:theory"))
+    await feed(callback_update(STUDENT, AllCB(kind="s", id=db2.id, sec="theory")))
     assert any("تم إرسال 2 من 2" in t for t in session.texts_to(STUDENT))
-
-    # البحث النصي وآخر الإضافات وحسابي
     await feed(message_update(STUDENT, "قواعد"))
     assert any("قواعد معطيات 2" in x for x in session.last_markup_labels())
     await feed(message_update(STUDENT, texts.BTN_LATEST))
     await feed(message_update(STUDENT, texts.BTN_ACCOUNT))
     assert any("2024123" in t for t in session.texts_to(STUDENT))
 
-    # الطالب لا يملك لوحة الإدارة
+    # طالب مقبول يرسل أمر أدمن ← رسالة مناسبة وليس «سجّل أولاً»
     await feed(message_update(STUDENT, "/admin"))
-    await feed(callback_update(STUDENT, AdmCB(a="home")))
+    assert "لم أفهم" in session.texts_to(STUDENT)[-1]
 
-    # التواصل مع الإدارة ثم رد الأدمن
+    # التواصل مع الإدارة: الرأس فيه الحساب وليس الرقم
     await feed(message_update(STUDENT, texts.BTN_SUPPORT))
     await feed(message_update(STUDENT, "عندي سؤال"))
+    header = [m for m in session.calls if isinstance(m, SendMessage) and m.chat_id == ADMIN and "رسالة من طالب" in m.text][-1]
+    assert "@user2000" in header.text and "🆔" not in header.text and f"<code>{STUDENT}</code>" not in header.text
     copy = next(m for m in session.calls if isinstance(m, CopyMessage) and m.chat_id == ADMIN)
     assert copy.from_chat_id == STUDENT
+    # رسالة ثانية فوراً ← مهلة
+    await feed(message_update(STUDENT, texts.BTN_SUPPORT))
+    assert session.texts_to(STUDENT)[-1] == texts.SUPPORT_COOLDOWN
+
+
+async def test_user_without_username_gets_profile_link(app):
+    await app.feed(message_update(OTHER, "/start", username=None))
+    await app.feed(callback_update(OTHER, RegCB(a="begin"), username=None))
+    await app.feed(message_update(OTHER, "علي حسن يوسف", username=None))
+    await app.feed(message_update(OTHER, "777", username=None))
+    await app.feed(callback_update(OTHER, RegCB(a="year", v=1), username=None))
+    await app.feed(callback_update(OTHER, RegCB(a="confirm"), username=None))
+    req = [m for m in app.session.calls if isinstance(m, SendMessage) and m.chat_id == ADMIN][-1]
+    assert f'tg://user?id={OTHER}' in req.text and "علي حسن يوسف" in req.text
+
+
+async def test_reapply_cooldown(app):
+    async with app.sm() as s:
+        s.add(User(tg_id=OTHER, full_name="x y z", university_id="1", year=1, status=REJECTED, requested_at=utcnow()))
+        await s.commit()
+    await app.feed(callback_update(OTHER, RegCB(a="begin")))
+    assert "يمكنك إعادة التقديم بعد" in app.session.alerts()[-1]
+    async with app.sm() as s:
+        (await s.get(User, OTHER)).requested_at = utcnow() - timedelta(minutes=31)
+        await s.commit()
+    await app.feed(callback_update(OTHER, RegCB(a="begin")))
+    assert "اسمك الثلاثي" in app.session.texts_to(OTHER)[-1]
+
+
+async def test_forged_callbacks_cannot_open_hidden_subject(app):
+    await _approved_student(app)
+    db2 = await _subject(app)
+    t2 = await _file(app)
+    async with app.sm() as s:
+        (await s.get(Subject, db2.id)).is_visible = False
+        refs = await s.scalar(select(Folder).where(Folder.drive_id == "s1tr"))
+        await s.commit()
+
+    before = len([m for m in app.session.calls if isinstance(m, SendDocument)])
+    for cb in [
+        SubjCB(id=db2.id),
+        SecCB(sid=db2.id, sec="theory"),
+        FoldCB(id=refs.id),
+    ]:
+        await app.feed(callback_update(STUDENT, cb))
+        assert texts.SUBJECT_UNAVAILABLE in app.session.calls[-2].text or "غير متاح" in app.session.calls[-2].text
+    await app.feed(callback_update(STUDENT, FileCB(a="g", id=t2.id)))
+    assert app.session.texts_to(STUDENT)[-1] == texts.FILE_UNAVAILABLE
+    await app.feed(callback_update(STUDENT, AllCB(kind="s", id=db2.id, sec="theory")))
+    await app.feed(callback_update(STUDENT, FileCB(a="f", id=t2.id)))
+    await app.feed(callback_update(STUDENT, MyCB(a="ts", id=db2.id)))
+    assert len([m for m in app.session.calls if isinstance(m, SendDocument)]) == before
+
+    # أزرار الأدمن المزوّرة من طالب لا تعمل
+    await app.feed(callback_update(STUDENT, ReqCB(a="ok", uid=STUDENT)))
+    await app.feed(callback_update(STUDENT, SetCB(a="reg")))
+    assert app.ctx.settings.get_bool("registration_open")
+
+    # الأدمن يستطيع
+    await app.feed(callback_update(ADMIN, FileCB(a="g", id=t2.id)))
+    assert any(isinstance(m, SendDocument) and m.chat_id == ADMIN for m in app.session.calls)
+
+
+async def test_daily_limit(app):
+    await _approved_student(app)
+    await app.ctx.settings.set("daily_file_limit", 2)
+    ids = [(await _file(app, d)).id for d in ("t2", "t10", "ref")]
+    for fid in ids:
+        await app.feed(callback_update(STUDENT, FileCB(a="g", id=fid)))
+    docs = [m for m in app.session.calls if isinstance(m, SendDocument) and m.chat_id == STUDENT]
+    assert len(docs) == 2
+    assert "للحد اليومي" in app.session.texts_to(STUDENT)[-1]
+    # إرسال الكل يتوقف عند الحد أيضاً
+    db2 = await _subject(app)
+    await app.feed(callback_update(STUDENT, AllCB(kind="s", id=db2.id, sec="theory")))
+    assert len([m for m in app.session.calls if isinstance(m, SendDocument) and m.chat_id == STUDENT]) == 2
+
+
+async def test_send_all_one_job_per_student(app):
+    await _approved_student(app)
+    db2 = await _subject(app)
+    assert app.ctx.delivery.start_batch(STUDENT)
+    await app.feed(callback_update(STUDENT, AllCB(kind="s", id=db2.id, sec="theory")))
+    assert app.session.alerts()[-1] == texts.SEND_ALL_BUSY
+
+
+async def test_flood_mutes_user(tmp_path):
+    a = await build_app(str(tmp_path / "b.db"), ADMIN, throttle_rate=0, burst=5)
+    try:
+        await _approved_student(a)
+        for _ in range(8):
+            await a.feed(callback_update(STUDENT, NavCB(to="years")))
+        assert a.ctx.stats["muted"] == 1
+        assert any("نشاط مشبوه" in t for t in a.session.texts_to(ADMIN))
+        n = len(a.session.calls)
+        await a.feed(message_update(STUDENT, texts.BTN_SUBJECTS))
+        assert len(a.session.calls) == n  # مكتوم: لا رد
+        # رسالة طويلة جداً من طالب آخر تُرفض
+        await _approved_student(a, uid=OTHER, username="o")
+        await a.feed(message_update(OTHER, "ب" * 1500))
+        assert a.session.texts_to(OTHER)[-1] == texts.TOO_LONG
+    finally:
+        await a.close()
+
+
+async def test_my_subjects_and_notifications(app):
+    await _approved_student(app, uid=STUDENT, year=4)
+    await _approved_student(app, uid=OTHER, year=4, username="o")
+    db2 = await _subject(app)
+    math1 = await _subject(app, "RQF104")
+
+    # الطالب يختار «رياضيات 1» من السنة الأولى فقط
+    await app.feed(message_update(STUDENT, texts.BTN_MY))
+    assert "✏️ تعديل موادي" in app.session.last_markup_labels()
+    await app.feed(callback_update(STUDENT, MyCB(a="edit")))
+    await app.feed(callback_update(STUDENT, MyCB(a="year", v=1)))
+    await app.feed(callback_update(STUDENT, MyCB(a="t", id=math1.id, v=1)))
+    assert any(x.startswith("✅") and "رياضيات 1" in x for x in app.session.last_markup_labels())
+    await app.feed(message_update(STUDENT, texts.BTN_MY))
+    assert "رياضيات 1" in app.session.last_markup_labels()
+    # إضافة وإزالة من شاشة المادة
+    await app.feed(callback_update(STUDENT, MyCB(a="ts", id=db2.id)))
+    await app.feed(callback_update(STUDENT, MyCB(a="ts", id=db2.id)))
+    async with app.sm() as s:
+        mine = set((await s.scalars(select(UserSubject.subject_id).where(UserSubject.user_id == STUDENT))).all())
+    assert mine == {math1.id}
+
+    # ملفات جديدة في قواعد معطيات 2 (سنة 4) ورياضيات 1 (سنة 1)
+    files = [(await _file(app, "t2")).id, (await _file(app, "m1")).id]
+    app.session.calls.clear()
+    await notify_new_files(app.bot, app.ctx, files)
+    to_student = " ".join(app.session.texts_to(STUDENT))
+    to_other = " ".join(app.session.texts_to(OTHER))
+    assert "رياضيات 1" in to_student and "قواعد معطيات 2" not in to_student
+    assert "قواعد معطيات 2" in to_other and "رياضيات 1" not in to_other
 
 
 async def test_admin_panel(app):
-    feed, session, ctx, sm, drive = app
-    async with sm() as s:
-        s.add(User(tg_id=STUDENT, full_name="سارة محمد علي", university_id="555", year=2, status=APPROVED))
-        await s.commit()
-        db2 = await s.scalar(select(Subject).where(Subject.code == "RQITC732"))
+    await _approved_student(app, year=2)
+    db2 = await _subject(app)
 
-    await feed(message_update(ADMIN, "/start"))
-    await feed(message_update(ADMIN, "/admin"))
-    assert any("الطلبات المعلقة" in x for x in session.last_markup_labels())
+    await app.feed(message_update(ADMIN, "/start"))
+    await app.feed(message_update(ADMIN, "/admin"))
+    assert any("الطلبات المعلقة" in x for x in app.session.last_markup_labels())
     for cb in [
-        AdmCB(a="home"),
-        AdmCB(a="stats"),
-        AdmCB(a="drive"),
-        AdmCB(a="settings"),
-        SetCB(a="reg"),
-        SetCB(a="admins"),
-        AdmCB(a="students"),
-        StuCB(a="list", v=2),
-        StuCB(a="card", uid=STUDENT),
-        StuCB(a="year", uid=STUDENT),
-        StuCB(a="sety", uid=STUDENT, v=3),
-        StuCB(a="ban", uid=STUDENT),
-        StuCB(a="ban", uid=STUDENT),
-        StuCB(a="csv"),
-        AdmCB(a="subjects"),
-        ASjCB(a="year", v=4),
-        ASjCB(a="card", id=db2.id),
-        ASjCB(a="sets", id=db2.id, v=4 * 100 + 8),
-        ASjCB(a="folders", id=db2.id),
-        ASjCB(a="hidden", id=db2.id),
-        ASjCB(a="vis", id=db2.id),
-        ASjCB(a="vis", id=db2.id),
-        AdmCB(a="backup"),
-        AdmCB(a="requests"),
+        AdmCB(a="home"), AdmCB(a="stats"), AdmCB(a="weekly"), AdmCB(a="drive"), AdmCB(a="settings"),
+        SetCB(a="reg"), SetCB(a="admins"), AdmCB(a="students"), StuCB(a="list", v=2),
+        StuCB(a="card", uid=STUDENT), StuCB(a="year", uid=STUDENT), StuCB(a="sety", uid=STUDENT, v=3),
+        StuCB(a="ban", uid=STUDENT), StuCB(a="ban", uid=STUDENT), StuCB(a="csv"), AdmCB(a="subjects"),
+        ASjCB(a="year", v=4), ASjCB(a="card", id=db2.id), ASjCB(a="sets", id=db2.id, v=4 * 100 + 8),
+        ASjCB(a="folders", id=db2.id), ASjCB(a="hidden", id=db2.id), ASjCB(a="vis", id=db2.id),
+        ASjCB(a="vis", id=db2.id), AdmCB(a="backup"), AdmCB(a="requests"),
     ]:
-        await feed(callback_update(ADMIN, cb))
-    assert not ctx.settings.get_bool("registration_open")
-    async with sm() as s:
+        await app.feed(callback_update(ADMIN, cb))
+    assert not app.ctx.settings.get_bool("registration_open")
+    assert any("التقرير الأسبوعي" in t for t in app.session.texts_to(ADMIN))
+    async with app.sm() as s:
         assert (await s.get(User, STUDENT)).year == 3
         subj = await s.get(Subject, db2.id)
         assert (subj.year, subj.semester, subj.manual) == (4, 8, True)
 
+    # بطاقة الطالب تعرض الحساب ولا تعرض زر صورة البطاقة
+    await app.feed(callback_update(ADMIN, StuCB(a="card", uid=STUDENT)))
+    card = [m for m in app.session.calls if hasattr(m, "text") and m.text and "بطاقة الطالب" in m.text][-1]
+    assert "@sara" in card.text
+    assert not any("صورة البطاقة" in x for x in app.session.last_markup_labels())
+
+    # الحد اليومي من الإعدادات
+    await app.feed(callback_update(ADMIN, SetCB(a="limit")))
+    await app.feed(message_update(ADMIN, "150"))
+    assert app.ctx.settings.get_int("daily_file_limit") == 150
+
     # البحث عن طالب
-    await feed(callback_update(ADMIN, StuCB(a="search")))
-    await feed(message_update(ADMIN, "ساره"))
-    assert any("سارة" in x for x in session.last_markup_labels())
+    await app.feed(callback_update(ADMIN, StuCB(a="search")))
+    await app.feed(message_update(ADMIN, "ساره"))
+    assert any("سارة" in x for x in app.session.last_markup_labels())
 
     # إذاعة لطلاب السنة الثالثة
-    await feed(callback_update(ADMIN, BcCB(a="t", v=3)))
-    await feed(message_update(ADMIN, "إعلان مهم"))
-    await feed(callback_update(ADMIN, BcCB(a="go")))
-    assert any(isinstance(m, CopyMessage) and m.chat_id == STUDENT for m in session.calls)
-    assert any("انتهت الإذاعة" in t for t in session.texts_to(ADMIN))
+    await app.feed(callback_update(ADMIN, BcCB(a="t", v=3)))
+    await app.feed(message_update(ADMIN, "إعلان مهم"))
+    await app.feed(callback_update(ADMIN, BcCB(a="go")))
+    assert any(isinstance(m, CopyMessage) and m.chat_id == STUDENT for m in app.session.calls)
+    assert any("انتهت الإذاعة" in t for t in app.session.texts_to(ADMIN))
 
     # المزامنة اليدوية
-    await feed(callback_update(ADMIN, AdmCB(a="sync")))
-    assert any("تقرير المزامنة" in t for t in session.texts_to(ADMIN))
+    await app.feed(callback_update(ADMIN, AdmCB(a="sync")))
+    assert any("تقرير المزامنة" in t for t in app.session.texts_to(ADMIN))
+
+
+async def test_weekly_report(app):
+    await _approved_student(app)
+    app.ctx.stats["muted"] = 2
+    text = await build_weekly_report(app.ctx)
+    assert "التقرير الأسبوعي" in text and "كُتمت بسبب نشاط مشبوه: 2" in text
 
 
 async def test_inline_query_requires_approval(app):
-    feed, session, ctx, sm, drive = app
-    n = next(_ids)
-    await feed(Update(update_id=n, inline_query=InlineQuery(id="q", from_user=tg_user(STUDENT), query="sql", offset="")))
-    ans = [m for m in session.calls if isinstance(m, AnswerInlineQuery)][-1]
+    await app.feed(Update(update_id=next(_ids), inline_query=InlineQuery(id="q", from_user=tg_user(STUDENT), query="sql", offset="")))
+    ans = [m for m in app.session.calls if isinstance(m, AnswerInlineQuery)][-1]
     assert ans.results == []
-    n = next(_ids)
-    await feed(Update(update_id=n, inline_query=InlineQuery(id="q2", from_user=tg_user(ADMIN), query="sql", offset="")))
-    ans = [m for m in session.calls if isinstance(m, AnswerInlineQuery)][-1]
+    await app.feed(Update(update_id=next(_ids), inline_query=InlineQuery(id="q2", from_user=tg_user(ADMIN), query="sql", offset="")))
+    ans = [m for m in app.session.calls if isinstance(m, AnswerInlineQuery)][-1]
     assert any("2_SQL" in r.title for r in ans.results)

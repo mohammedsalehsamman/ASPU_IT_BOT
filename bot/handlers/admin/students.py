@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import html
 import io
+import logging
 import math
 from datetime import datetime
 
@@ -22,7 +23,9 @@ from bot.handlers.admin.states import AdminStates
 from bot.handlers.common import show
 from bot.keyboards import btn, chunk, markup, pagination_row, short
 from bot.utils.arabic import normalize, to_ascii_digits
+from bot.utils.tg import user_link
 
+audit = logging.getLogger("audit")
 router = Router(name="admin_students")
 
 STATUS_CODES = {1: PENDING, 2: APPROVED, 3: REJECTED, 4: BANNED}
@@ -108,8 +111,7 @@ async def _card(session: AsyncSession, user: User):
     downloads = await session.scalar(
         select(func.count()).select_from(DownloadLog).where(DownloadLog.user_id == user.tg_id)
     )
-    username = f"@{user.username}" if user.username else "—"
-    fmt = lambda d: d.strftime("%Y-%m-%d") if isinstance(d, datetime) else "—"  # noqa: E731
+    fmt =lambda d: d.strftime("%Y-%m-%d") if isinstance(d, datetime) else "—"  # noqa: E731
     text = (
         "🪪 <b>بطاقة الطالب</b>\n\n"
         f"👤 {html.escape(user.full_name)}\n"
@@ -118,7 +120,7 @@ async def _card(session: AsyncSession, user: User):
         f"📌 الحالة: {texts.STATUS_LABELS.get(user.status, user.status)}"
         + (f" ({html.escape(user.reject_reason)})" if user.reject_reason else "")
         + "\n"
-        f"🔗 {username} • 🆔 <code>{user.tg_id}</code>\n"
+        f"💬 الحساب: {user_link(user.tg_id, user.full_name, user.username)}\n"
         f"📅 التسجيل: {fmt(user.requested_at or user.created_at)} • آخر نشاط: {fmt(user.last_active)}\n"
         f"📥 التحميلات: {downloads or 0}"
         + ("\n👮 مشرف" if user.is_admin else "")
@@ -127,7 +129,7 @@ async def _card(session: AsyncSession, user: User):
     rows = []
     if user.status == PENDING:
         rows.append([btn("✅ قبول", ReqCB(a="ok", uid=uid)), btn("❌ رفض", ReqCB(a="no", uid=uid))])
-    rows.append([btn("🪪 صورة البطاقة", StuCB(a="photo", uid=uid)), btn("🎓 تغيير السنة", StuCB(a="year", uid=uid))])
+    rows.append([btn("🎓 تغيير السنة", StuCB(a="year", uid=uid))])
     rows.append(
         [
             btn("✅ فك الحظر" if user.status == BANNED else "🚫 حظر", StuCB(a="ban", uid=uid)),
@@ -150,16 +152,6 @@ async def student_card(call: CallbackQuery, callback_data: StuCB, session: Async
     await show(call, *await _card(session, user))
 
 
-@router.callback_query(StuCB.filter(F.a == "photo"))
-async def student_photo(call: CallbackQuery, callback_data: StuCB, session: AsyncSession) -> None:
-    user = await session.get(User, callback_data.uid)
-    if user is None or not user.card_photo_file_id:
-        await call.answer("لا توجد صورة بطاقة.", show_alert=True)
-        return
-    await call.message.answer_photo(user.card_photo_file_id, caption=html.escape(user.full_name))
-    await call.answer()
-
-
 @router.callback_query(StuCB.filter(F.a == "year"))
 async def student_year_menu(call: CallbackQuery, callback_data: StuCB) -> None:
     uid = callback_data.uid
@@ -176,6 +168,7 @@ async def student_set_year(call: CallbackQuery, callback_data: StuCB, session: A
         return
     user.year = callback_data.v
     await session.commit()
+    audit.info("admin %s set year of %s to %s", call.from_user.id, user.tg_id, callback_data.v)
     await call.answer("✅ تم تغيير السنة")
     await show(call, *await _card(session, user))
 
@@ -197,6 +190,7 @@ async def student_ban(call: CallbackQuery, callback_data: StuCB, session: AsyncS
         user.is_admin = False
         note = "🚫 تم الحظر"
     await session.commit()
+    audit.info("admin %s: user %s is now %s", call.from_user.id, user.tg_id, user.status)
     await call.answer(note)
     await show(call, *await _card(session, user))
 
@@ -233,6 +227,7 @@ async def student_delete(call: CallbackQuery, callback_data: StuCB, session: Asy
     await session.execute(delete(Favorite).where(Favorite.user_id == callback_data.uid))
     await session.execute(delete(User).where(User.tg_id == callback_data.uid))
     await session.commit()
+    audit.info("admin %s deleted user %s", call.from_user.id, callback_data.uid)
     await call.answer("🗑 تم الحذف")
     await show(call, *_menu())
 

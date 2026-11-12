@@ -45,20 +45,23 @@ async def nav_year(call: CallbackQuery, callback_data: YearCB, session: AsyncSes
 
 
 @router.callback_query(SubjCB.filter())
-async def nav_subject(call: CallbackQuery, callback_data: SubjCB, session: AsyncSession) -> None:
-    await show(call, *await views.subject_view(session, callback_data.id))
+async def nav_subject(call: CallbackQuery, callback_data: SubjCB, session: AsyncSession, is_admin: bool) -> None:
+    await show(
+        call, *await views.subject_view(session, callback_data.id, user_id=call.from_user.id, is_admin=is_admin)
+    )
 
 
 @router.callback_query(SecCB.filter())
-async def nav_section(call: CallbackQuery, callback_data: SecCB, session: AsyncSession) -> None:
+async def nav_section(call: CallbackQuery, callback_data: SecCB, session: AsyncSession, is_admin: bool) -> None:
     await show(
-        call, *await views.section_view(session, callback_data.sid, callback_data.sec, callback_data.p)
+        call,
+        *await views.section_view(session, callback_data.sid, callback_data.sec, callback_data.p, is_admin=is_admin),
     )
 
 
 @router.callback_query(FoldCB.filter())
-async def nav_folder(call: CallbackQuery, callback_data: FoldCB, session: AsyncSession) -> None:
-    await show(call, *await views.folder_view(session, callback_data.id, callback_data.p))
+async def nav_folder(call: CallbackQuery, callback_data: FoldCB, session: AsyncSession, is_admin: bool) -> None:
+    await show(call, *await views.folder_view(session, callback_data.id, callback_data.p, is_admin=is_admin))
 
 
 @router.callback_query(PageCB.filter(F.what == "favs"))
@@ -89,7 +92,12 @@ async def toggle_fav(
     call: CallbackQuery, callback_data: FileCB, session: AsyncSession, is_admin: bool
 ) -> None:
     f = await session.get(File, callback_data.id)
-    if f is None:
+    if (
+        f is None
+        or f.removed
+        or (f.is_hidden and not is_admin)
+        or await views.subject_accessible(session, f.subject_id, is_admin) is None
+    ):
         await call.answer(texts.FILE_UNAVAILABLE, show_alert=True)
         return
     fav = await session.get(Favorite, (call.from_user.id, f.id))
@@ -138,15 +146,21 @@ async def send_all(
     bot: Bot,
     is_admin: bool,
 ) -> None:
-    ids = await views.files_for_send_all(session, callback_data, call.from_user.id)
+    ids = await views.files_for_send_all(session, callback_data, call.from_user.id, is_admin)
     if not ids:
         await call.answer("لا توجد ملفات.", show_alert=True)
         return
-    await call.answer(f"📥 جارٍ إرسال {len(ids)} ملف…")
     user_id = call.from_user.id
+    if not ctx.delivery.start_batch(user_id):
+        await call.answer(texts.SEND_ALL_BUSY, show_alert=True)
+        return
+    await call.answer(f"📥 جارٍ إرسال {len(ids)} ملف…")
 
     async def job() -> None:
-        sent = await ctx.delivery.send_many(bot, user_id, ids, user_id=user_id, is_admin=is_admin)
-        await bot.send_message(user_id, f"✅ تم إرسال {sent} من {len(ids)} ملف.")
+        try:
+            sent = await ctx.delivery.send_many(bot, user_id, ids, user_id=user_id, is_admin=is_admin)
+            await bot.send_message(user_id, f"✅ تم إرسال {sent} من {len(ids)} ملف.")
+        finally:
+            ctx.delivery.end_batch(user_id)
 
     ctx.spawn(job())

@@ -49,6 +49,12 @@ class AccCB(CallbackData, prefix="ac"):
     a: str
 
 
+class MyCB(CallbackData, prefix="my"):
+    a: str  # list | edit | year | t (تبديل) | ts (تبديل من شاشة المادة)
+    id: int = 0
+    v: int = 0
+
+
 class RegCB(CallbackData, prefix="rg"):
     a: str
     v: int = 0

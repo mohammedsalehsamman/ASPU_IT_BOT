@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AllCB, FileCB, FoldCB, NavCB, PageCB, SecCB, SubjCB, YearCB
+from bot.callbacks import AllCB, FileCB, FoldCB, MyCB, NavCB, PageCB, SecCB, SubjCB, YearCB
 from bot.db.models import (
     VISIBLE_FILE,
     VISIBLE_FOLDER,
@@ -20,6 +20,7 @@ from bot.db.models import (
     File,
     Folder,
     Subject,
+    UserSubject,
 )
 from bot.drive.classify import natural_key
 from bot.keyboards import btn, chunk, file_icon, markup, noop, pagination_row, short
@@ -83,10 +84,39 @@ async def section_counts(s: AsyncSession, subject_id: int) -> dict[str, int]:
     return {sec: n for sec, n in rows.all()}
 
 
-async def subject_view(s: AsyncSession, subject_id: int) -> View:
+async def subject_accessible(s: AsyncSession, subject_id: int, is_admin: bool = False) -> Subject | None:
+    """فحص الصلاحية الموحّد: يمنع فتح مادة مخفية عبر أزرار مزوّرة."""
     subj = await s.get(Subject, subject_id)
-    if subj is None or subj.removed or not subj.is_visible:
-        return "⚠️ هذه المادة غير متاحة.", markup([_years_button()])
+    if subj is None or subj.removed:
+        return None
+    if not subj.is_visible and not is_admin:
+        return None
+    return subj
+
+
+async def folder_accessible(s: AsyncSession, folder_id: int, is_admin: bool = False) -> Folder | None:
+    folder = await s.get(Folder, folder_id)
+    if folder is None or folder.removed or (folder.is_hidden and not is_admin):
+        return None
+    if await subject_accessible(s, folder.subject_id, is_admin) is None:
+        return None
+    return folder
+
+
+def _unavailable() -> View:
+    return texts.SUBJECT_UNAVAILABLE, markup([_years_button()])
+
+
+async def is_my_subject(s: AsyncSession, user_id: int, subject_id: int) -> bool:
+    return await s.get(UserSubject, (user_id, subject_id)) is not None
+
+
+async def subject_view(
+    s: AsyncSession, subject_id: int, user_id: int | None = None, is_admin: bool = False
+) -> View:
+    subj = await subject_accessible(s, subject_id, is_admin)
+    if subj is None:
+        return _unavailable()
     counts = await section_counts(s, subject_id)
     buttons = [
         btn(f"{texts.SECTION_LABELS[sec]} ({counts[sec]})", SecCB(sid=subject_id, sec=sec))
@@ -94,6 +124,9 @@ async def subject_view(s: AsyncSession, subject_id: int) -> View:
         if counts.get(sec)
     ]
     rows = chunk(buttons[:3], 3) + chunk(buttons[3:], 2)
+    if user_id:
+        mine = await is_my_subject(s, user_id, subject_id)
+        rows.append([btn("📌 إزالة من موادي" if mine else "📌 أضف لموادي", MyCB(a="ts", id=subject_id))])
     rows.append([btn(texts.BTN_BACK, YearCB(year=subj.year if subj.year in texts.YEAR_NAMES else 0)), *_years_button()])
     lines = [f"📚 <b>{html.escape(subj.title)}</b>"]
     if subj.code:
@@ -189,10 +222,12 @@ def _summary(listing: Listing) -> str:
     return " • ".join(parts) if parts else "📭 فارغ"
 
 
-async def section_view(s: AsyncSession, subject_id: int, section: str, page: int = 0) -> View:
-    subj = await s.get(Subject, subject_id)
+async def section_view(
+    s: AsyncSession, subject_id: int, section: str, page: int = 0, is_admin: bool = False
+) -> View:
+    subj = await subject_accessible(s, subject_id, is_admin)
     if subj is None:
-        return "⚠️ هذه المادة غير متاحة.", markup([_years_button()])
+        return _unavailable()
     listing = _sorted(await section_listing(s, subject_id, section))
     rows = _listing_rows(
         listing,
@@ -229,9 +264,9 @@ async def _folder_back(s: AsyncSession, folder: Folder):
     return FoldCB(id=parent.id)
 
 
-async def folder_view(s: AsyncSession, folder_id: int, page: int = 0) -> View:
-    folder = await s.get(Folder, folder_id)
-    if folder is None or folder.removed:
+async def folder_view(s: AsyncSession, folder_id: int, page: int = 0, is_admin: bool = False) -> View:
+    folder = await folder_accessible(s, folder_id, is_admin)
+    if folder is None:
         return "⚠️ هذا المجلد غير متاح.", markup([_years_button()])
     subj = await s.get(Subject, folder.subject_id)
     listing = _sorted(await _children(s, folder_id))
@@ -247,10 +282,14 @@ async def folder_view(s: AsyncSession, folder_id: int, page: int = 0) -> View:
     return text, markup(rows)
 
 
-async def files_for_send_all(s: AsyncSession, cb: AllCB, user_id: int) -> list[int]:
+async def files_for_send_all(s: AsyncSession, cb: AllCB, user_id: int, is_admin: bool = False) -> list[int]:
     if cb.kind == "s":
+        if await subject_accessible(s, cb.id, is_admin) is None:
+            return []
         listing = await section_listing(s, cb.id, cb.sec)
     elif cb.kind == "f":
+        if await folder_accessible(s, cb.id, is_admin) is None:
+            return []
         listing = await _children(s, cb.id)
     else:
         listing = Listing([], await favorite_files(s, user_id))
@@ -266,7 +305,8 @@ async def favorite_files(s: AsyncSession, user_id: int) -> list[File]:
             await s.scalars(
                 select(File)
                 .join(Favorite, Favorite.file_id == File.id)
-                .where(Favorite.user_id == user_id, VISIBLE_FILE)
+                .join(Subject, Subject.id == File.subject_id)
+                .where(Favorite.user_id == user_id, VISIBLE_FILE, VISIBLE_SUBJECT)
                 .order_by(Favorite.created_at.desc())
             )
         ).all()
@@ -364,3 +404,61 @@ async def search_view(s: AsyncSession, query: str) -> View:
     text = f"🔍 نتائج البحث عن «{html.escape(query)}»:\n📚 {len(subjects)} مادة • 📄 {len(files)} ملف"
     return text, markup(rows)
 
+
+# ---------- 📌 موادي ----------
+
+
+async def my_subject_ids(s: AsyncSession, user_id: int) -> set[int]:
+    return set((await s.scalars(select(UserSubject.subject_id).where(UserSubject.user_id == user_id))).all())
+
+
+async def my_subjects_view(s: AsyncSession, user_id: int) -> View:
+    subjects = list(
+        (
+            await s.scalars(
+                select(Subject)
+                .join(UserSubject, UserSubject.subject_id == Subject.id)
+                .where(UserSubject.user_id == user_id, VISIBLE_SUBJECT)
+            )
+        ).all()
+    )
+    subjects.sort(key=lambda x: (x.year or 99, x.semester or 99, natural_key(x.title)))
+    rows = chunk([btn(short(x.title, 30), SubjCB(id=x.id)) for x in subjects], 2)
+    rows.append([btn("✏️ تعديل موادي", MyCB(a="edit"))])
+    if subjects:
+        text = (
+            f"📌 <b>موادي</b> ({len(subjects)})\n\n"
+            "تصلك إشعارات المحاضرات الجديدة لهذه المواد فقط."
+        )
+    else:
+        text = (
+            "📌 <b>موادي</b>\n\n"
+            "لم تختر موادك بعد. اختر المواد المسجلة بها هذا الفصل (حتى لو من سنوات مختلفة)، "
+            "لتظهر هنا مباشرة وتصلك إشعاراتها فقط.\n"
+            "إذا لم تخترها تصلك إشعارات مواد سنتك كاملة."
+        )
+    return text, markup(rows)
+
+
+async def my_edit_years_view(s: AsyncSession) -> View:
+    years = set((await s.scalars(select(Subject.year).where(VISIBLE_SUBJECT).distinct())).all())
+    buttons = [btn(f"🎓 {texts.YEAR_NAMES[y]}", MyCB(a="year", v=y)) for y in sorted(texts.YEAR_NAMES) if y in years]
+    rows = chunk(buttons, 2)
+    if None in years:
+        rows.append([btn(texts.OTHER_YEAR, MyCB(a="year", v=0))])
+    rows.append([btn("✅ تم", MyCB(a="list"))])
+    return "✏️ <b>تعديل موادي</b>\nاختر السنة ثم اضغط على المواد لإضافتها أو إزالتها:", markup(rows)
+
+
+async def my_edit_year_view(s: AsyncSession, user_id: int, year: int) -> View:
+    q = select(Subject).where(VISIBLE_SUBJECT)
+    q = q.where(Subject.year.is_(None)) if year == 0 else q.where(Subject.year == year)
+    subjects = sorted((await s.scalars(q)).all(), key=lambda x: (x.semester or 99, natural_key(x.title)))
+    mine = await my_subject_ids(s, user_id)
+    rows = [
+        [btn(f"{'✅' if x.id in mine else '⬜️'} {short(x.title, 34)}", MyCB(a="t", id=x.id, v=year))]
+        for x in subjects
+    ]
+    rows.append([btn("🔙 السنوات", MyCB(a="edit")), btn("✅ تم", MyCB(a="list"))])
+    title = texts.OTHER_YEAR if year == 0 else texts.year_label(year)
+    return f"✏️ <b>{title}</b>\nاضغط على المادة للإضافة/الإزالة (المختار: {len(mine)})", markup(rows)

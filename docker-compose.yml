@@ -4,9 +4,21 @@ services:
     container_name: aspu-it-bot
     restart: unless-stopped
     env_file: .env
+    # يعمل بنفس رقم المستخدم داخل الصورة حتى يستطيع الكتابة في data
+    user: "10001:10001"
     volumes:
       # قاعدة البيانات، النسخ الاحتياطية، السجلات، وملف خريطة المواد
       - ./data:/app/data
+    # تقوية الحاوية: نظام ملفات للقراءة فقط عدا data، بدون أي صلاحيات إضافية
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 200
     logging:
       driver: json-file
       options:

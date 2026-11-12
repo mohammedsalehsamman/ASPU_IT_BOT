@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
@@ -22,6 +23,7 @@ from bot.filters import IsApproved
 from bot.handlers.common import show
 from bot.keyboards import btn, main_menu, markup
 from bot.services.notify import admin_targets
+from bot.utils.tg import user_link
 
 router = Router(name="user_extra")
 router.message.filter(F.chat.type == ChatType.PRIVATE, IsApproved())
@@ -95,8 +97,19 @@ async def toggle_notify(call: CallbackQuery, session: AsyncSession, db_user: Use
 # ---------- التواصل مع الإدارة ----------
 
 
+SUPPORT_COOLDOWN_SECONDS = 60
+_last_support: dict[int, float] = {}
+
+
+def _support_wait(user_id: int, is_admin: bool) -> bool:
+    return not is_admin and time.monotonic() - _last_support.get(user_id, -1e9) < SUPPORT_COOLDOWN_SECONDS
+
+
 @router.message(F.text == texts.BTN_SUPPORT)
-async def support_start(message: Message, state: FSMContext) -> None:
+async def support_start(message: Message, state: FSMContext, is_admin: bool) -> None:
+    if _support_wait(message.from_user.id, is_admin):
+        await message.answer(texts.SUPPORT_COOLDOWN)
+        return
     await state.set_state(Support.waiting)
     await message.answer(
         "📞 اكتب رسالتك للإدارة (نص، صورة أو ملف) وسنرد عليك هنا.\n/cancel للإلغاء"
@@ -114,15 +127,21 @@ async def support_send(
     is_admin: bool,
 ) -> None:
     await state.clear()
-    name = html.escape(db_user.full_name if db_user else message.from_user.full_name)
+    if _support_wait(message.from_user.id, is_admin):
+        await message.answer(texts.SUPPORT_COOLDOWN, reply_markup=main_menu(is_admin))
+        return
+    _last_support[message.from_user.id] = time.monotonic()
+    full_name = db_user.full_name if db_user else message.from_user.full_name
     header = (
-        f"📩 <b>رسالة من طالب</b>\n👤 {name} • {texts.year_label(db_user.year if db_user else None)}\n"
-        f"🆔 <code>{message.from_user.id}</code>\n\n↩️ رد على هذه الرسالة أو على الرسالة التالية للإجابة."
+        f"📩 <b>رسالة من طالب</b>\n👤 {html.escape(full_name)} • "
+        f"{texts.year_label(db_user.year if db_user else None)}\n"
+        f"💬 {user_link(message.from_user.id, full_name, message.from_user.username)}\n\n"
+        "↩️ رد على هذه الرسالة أو على الرسالة التالية للإجابة."
     )
     delivered = False
     for chat_id in admin_targets(ctx):
         try:
-            h = await bot.send_message(chat_id, header)
+            h = await bot.send_message(chat_id, header, disable_web_page_preview=True)
             c = await message.copy_to(chat_id)
             session.add(SupportLink(chat_id=chat_id, message_id=h.message_id, user_id=message.from_user.id))
             session.add(SupportLink(chat_id=chat_id, message_id=c.message_id, user_id=message.from_user.id))

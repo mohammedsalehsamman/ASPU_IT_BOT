@@ -26,12 +26,15 @@ from bot.db.base import init_db, make_engine, make_session_maker
 from bot.db.models import Subject
 from bot.drive.client import DriveClient
 from bot.drive.sync import SyncService
-from bot.handlers import browse, fallback, inline, registration, user_extra
+from bot.handlers import browse, fallback, inline, my_subjects, registration, user_extra
 from bot.handlers.admin import build_admin_router
 from bot.middlewares.db import DbMiddleware
 from bot.middlewares.throttle import ThrottleMiddleware
+from bot.services.activity import ActivityBuffer
 from bot.services.delivery import Delivery
 from bot.services.jobs import run_sync, send_backup
+from bot.services.ratelimit import RetryAfterMiddleware
+from bot.services.reports import send_weekly_report
 from bot.services.settings import AppSettings
 
 log = logging.getLogger("bot")
@@ -62,6 +65,7 @@ def register_error_handler(dp: Dispatcher, ctx: AppContext) -> None:
     @dp.errors()
     async def on_error(event: ErrorEvent, bot: Bot) -> bool:
         log.exception("unhandled error", exc_info=event.exception)
+        ctx.stats["errors"] += 1
         if time.monotonic() - last_notice["t"] < 60:
             return True
         last_notice["t"] = time.monotonic()
@@ -76,18 +80,20 @@ def register_error_handler(dp: Dispatcher, ctx: AppContext) -> None:
         return True
 
 
-def build_dispatcher(ctx: AppContext, throttle_rate: float = 0.4) -> Dispatcher:
+def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: int = 25) -> Dispatcher:
+    """throttle_rate=None يعطّل الحماية من الإغراق (للاختبارات فقط)."""
     dp = Dispatcher(storage=MemoryStorage())
     dp["ctx"] = ctx
     dp.update.outer_middleware(DbMiddleware(ctx))
-    if throttle_rate:
-        throttle = ThrottleMiddleware(rate=throttle_rate)
+    if throttle_rate is not None:
+        throttle = ThrottleMiddleware(rate=throttle_rate, burst=burst)
         dp.message.outer_middleware(throttle)
         dp.callback_query.outer_middleware(throttle)
     dp.include_routers(
         build_admin_router(),
         registration.router,
         browse.router,
+        my_subjects.router,
         user_extra.router,
         inline.router,
         fallback.router,
@@ -130,9 +136,13 @@ async def main() -> None:
     drive = DriveClient(cfg.drive_api_key)
     sync = SyncService(drive, sm, cfg.drive_root_folder_id, cfg.subjects_map_path)
     ctx = AppContext(config=cfg, settings=settings, session_maker=sm, drive=drive, sync=sync)
-    ctx.delivery = Delivery(drive, sm, settings)
+    ctx.activity = ActivityBuffer(sm)
+    await ctx.activity.load()
+    ctx.activity.start()
+    ctx.delivery = Delivery(drive, sm, settings, ctx.stats, ctx.activity)
 
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(RetryAfterMiddleware())
     me = await bot.get_me()
     ctx.bot_username = me.username or ""
     log.info("bot @%s starting", ctx.bot_username)
@@ -147,6 +157,10 @@ async def main() -> None:
     scheduler.add_job(
         send_backup, "cron", hour=cfg.backup_hour, minute=0, args=[bot, ctx],
         id="backup", max_instances=1, coalesce=True,
+    )
+    scheduler.add_job(
+        send_weekly_report, "cron", day_of_week=cfg.weekly_report_day, hour=cfg.weekly_report_hour,
+        args=[bot, ctx], id="weekly", max_instances=1, coalesce=True,
     )
     scheduler.start()
 
@@ -164,6 +178,7 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         scheduler.shutdown(wait=False)
+        await ctx.activity.stop()  # كتابة آخر دفعة قبل الإغلاق
         await drive.close()
         await bot.session.close()
         await engine.dispose()
@@ -171,7 +186,14 @@ async def main() -> None:
 
 def run() -> None:
     try:
-        asyncio.run(main())
+        # uvloop (على لينكس فقط) يضاعف تقريباً سرعة حلقة الأحداث
+        import uvloop  # type: ignore[import-not-found]
+
+        runner = uvloop.run
+    except ImportError:
+        runner = asyncio.run
+    try:
+        runner(main())
     except KeyboardInterrupt:
         pass
 

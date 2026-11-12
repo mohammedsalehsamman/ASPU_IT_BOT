@@ -18,12 +18,17 @@ def utcnow() -> datetime:
 
 def make_engine(db_path: str) -> AsyncEngine:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    # WAL يسمح بقراءات متوازية، والكتابات المتكررة مجمّعة في ActivityBuffer،
+    # فنكبّر مجمع الاتصالات حتى لا تنتظر القراءات بعضها
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_path}", pool_size=20, max_overflow=30, pool_timeout=30
+    )
 
     @event.listens_for(engine.sync_engine, "connect")
     def _sqlite_pragmas(dbapi_conn, _record):  # pragma: no cover - تهيئة
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
         cur.execute("PRAGMA busy_timeout=5000")
         cur.close()

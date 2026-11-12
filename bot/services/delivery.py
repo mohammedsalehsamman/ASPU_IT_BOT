@@ -5,20 +5,21 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import BufferedInputFile
 from aiogram.utils.chat_action import ChatActionSender
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot import texts
-from bot.db.models import DownloadLog, Favorite, File, Subject
+from bot.db.models import Favorite, File, Subject
 from bot.drive.client import MAX_UPLOAD_BYTES, DriveClient, DriveError, FileTooLarge, drive_view_url
 from bot.keyboards import file_actions, markup, url_btn
+from bot.services.activity import ActivityBuffer
 from bot.services.settings import AppSettings
 
 log = logging.getLogger(__name__)
@@ -26,13 +27,40 @@ log = logging.getLogger(__name__)
 
 class Delivery:
     def __init__(
-        self, drive: DriveClient, session_maker: async_sessionmaker, settings: AppSettings
+        self,
+        drive: DriveClient,
+        session_maker: async_sessionmaker,
+        settings: AppSettings,
+        stats: Counter | None = None,
+        activity: ActivityBuffer | None = None,
     ) -> None:
         self.drive = drive
         self.sm = session_maker
         self.settings = settings
+        self.stats = stats if stats is not None else Counter()
+        self.activity = activity or ActivityBuffer(session_maker)
         self._locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.warming = False
+        self._batch_users: set[int] = set()
+
+    # ---------- حدود الطالب ----------
+
+    def remaining_quota(self, user_id: int) -> int | None:
+        """كم ملف يستطيع الطالب تحميله خلال آخر 24 ساعة. None = بلا حد."""
+        limit = self.settings.get_int("daily_file_limit")
+        if not limit:
+            return None
+        return max(0, limit - self.activity.downloads_last_24h(user_id))
+
+    def start_batch(self, user_id: int) -> bool:
+        """«إرسال الكل»: مهمة واحدة فقط لكل طالب في نفس الوقت."""
+        if user_id in self._batch_users:
+            return False
+        self._batch_users.add(user_id)
+        return True
+
+    def end_batch(self, user_id: int) -> None:
+        self._batch_users.discard(user_id)
 
     @staticmethod
     def caption(f: File, subject: Subject | None) -> str:
@@ -54,50 +82,69 @@ class Delivery:
         *,
         user_id: int | None = None,
         is_admin: bool = False,
+        check_quota: bool = True,
     ) -> bool:
+        # 1) القراءة من قاعدة البيانات ثم تحرير الاتصال قبل أي اتصال بالشبكة
         async with self.sm() as s:
             f = await s.get(File, file_pk)
-            if f is None or f.removed or (f.is_hidden and not is_admin):
-                await bot.send_message(chat_id, texts.FILE_UNAVAILABLE)
-                return False
-            subject = await s.get(Subject, f.subject_id)
-            is_fav = bool(user_id and await s.get(Favorite, (user_id, f.id)))
-            kwargs = {
-                "reply_markup": file_actions(f.id, is_fav, is_admin, f.is_hidden),
-                "protect_content": self.settings.get_bool("protect_content"),
-            }
-            caption = self.caption(f, subject)
-            link_kb = markup([[url_btn("🔗 فتح في Drive", drive_view_url(f.drive_id))]])
+            subject = await s.get(Subject, f.subject_id) if f else None
+            is_fav = bool(f and user_id and await s.get(Favorite, (user_id, f.id)))
+        if (
+            f is None
+            or f.removed
+            or subject is None
+            or subject.removed
+            or (not is_admin and (f.is_hidden or not subject.is_visible))
+        ):
+            await bot.send_message(chat_id, texts.FILE_UNAVAILABLE)
+            return False
+        if check_quota and user_id and not is_admin and self.remaining_quota(user_id) == 0:
+            await bot.send_message(chat_id, texts.DAILY_LIMIT.format(limit=self.settings.get_int("daily_file_limit")))
+            return False
 
-            sent = await self._send_cached(bot, chat_id, f, caption, kwargs)
-            if not sent:
-                if f.size and f.size > MAX_UPLOAD_BYTES:
-                    await bot.send_message(chat_id, f"{texts.TOO_LARGE}\n{html.escape(f.name)}", reply_markup=link_kb)
+        kwargs = {
+            "reply_markup": file_actions(f.id, is_fav, is_admin, f.is_hidden),
+            "protect_content": self.settings.get_bool("protect_content"),
+        }
+        caption = self.caption(f, subject)
+        link_kb = markup([[url_btn("🔗 فتح في Drive", drive_view_url(f.drive_id))]])
+
+        # 2) الإرسال
+        sent = await self._send_cached(bot, chat_id, f, caption, kwargs)
+        if not sent:
+            if f.size and f.size > MAX_UPLOAD_BYTES:
+                await bot.send_message(chat_id, f"{texts.TOO_LARGE}\n{html.escape(f.name)}", reply_markup=link_kb)
+                return True
+            async with self._locks[f.id]:
+                # ربما رفعه طلب آخر أثناء انتظارنا
+                async with self.sm() as s:
+                    f.tg_file_id = await s.scalar(select(File.tg_file_id).where(File.id == f.id))
+                sent = await self._send_cached(bot, chat_id, f, caption, kwargs)
+                if not sent:
+                    try:
+                        async with ChatActionSender.upload_document(bot=bot, chat_id=chat_id):
+                            msg = await self._upload(bot, chat_id, f, caption, **kwargs)
+                    except FileTooLarge:
+                        await bot.send_message(chat_id, f"{texts.TOO_LARGE}\n{html.escape(f.name)}", reply_markup=link_kb)
+                        return True
+                    except DriveError as e:
+                        log.warning("download failed %s: %s", f.drive_id, e)
+                        self.stats["download_failed"] += 1
+                        await bot.send_message(chat_id, texts.DOWNLOAD_FAILED, reply_markup=link_kb)
+                        return False
+                    if msg.document:
+                        await self._save_file_id(f.id, msg.document.file_id)
                     sent = True
-                else:
-                    async with self._locks[f.id]:
-                        await s.refresh(f)
-                        sent = await self._send_cached(bot, chat_id, f, caption, kwargs)
-                        if not sent:
-                            try:
-                                async with ChatActionSender.upload_document(bot=bot, chat_id=chat_id):
-                                    msg = await self._upload(bot, chat_id, f, caption, **kwargs)
-                            except FileTooLarge:
-                                await bot.send_message(chat_id, f"{texts.TOO_LARGE}\n{html.escape(f.name)}", reply_markup=link_kb)
-                                return True
-                            except DriveError as e:
-                                log.warning("download failed %s: %s", f.drive_id, e)
-                                await bot.send_message(chat_id, texts.DOWNLOAD_FAILED, reply_markup=link_kb)
-                                return False
-                            if msg.document:
-                                f.tg_file_id = msg.document.file_id
-                            sent = True
-            if sent:
-                f.downloads = (f.downloads or 0) + 1
-                if user_id:
-                    s.add(DownloadLog(user_id=user_id, file_id=f.id))
+
+        # 3) التسجيل في الذاكرة (يُكتب دفعة واحدة بالخلفية)
+        if sent:
+            self.activity.record_download(user_id, f.id)
+        return sent
+
+    async def _save_file_id(self, file_id: int, tg_file_id: str | None) -> None:
+        async with self.sm() as s:
+            await s.execute(update(File).where(File.id == file_id).values(tg_file_id=tg_file_id))
             await s.commit()
-            return sent
 
     async def _send_cached(self, bot: Bot, chat_id: int, f: File, caption: str, kwargs: dict) -> bool:
         if not f.tg_file_id:
@@ -108,19 +155,28 @@ class Delivery:
         except TelegramBadRequest as e:
             log.info("cached file_id invalid for %s: %s", f.id, e)
             f.tg_file_id = None
+            await self._save_file_id(f.id, None)
             return False
 
     async def send_many(
         self, bot: Bot, chat_id: int, file_ids: list[int], *, user_id: int, is_admin: bool
     ) -> int:
         ok = 0
+        if not is_admin:
+            remaining = self.remaining_quota(user_id)
+            if remaining is not None:
+                if remaining < len(file_ids):
+                    limit = self.settings.get_int("daily_file_limit")
+                    await bot.send_message(chat_id, texts.DAILY_LIMIT.format(limit=limit))
+                file_ids = file_ids[:remaining]
         for fid in file_ids:
+            kwargs = {"user_id": user_id, "is_admin": is_admin, "check_quota": False}
             try:
-                if await self.send(bot, chat_id, fid, user_id=user_id, is_admin=is_admin):
+                if await self.send(bot, chat_id, fid, **kwargs):
                     ok += 1
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1)
-                if await self.send(bot, chat_id, fid, user_id=user_id, is_admin=is_admin):
+                if await self.send(bot, chat_id, fid, **kwargs):
                     ok += 1
             await asyncio.sleep(0.35)
         return ok

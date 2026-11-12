@@ -28,6 +28,7 @@ from bot.filters import SupportReply
 from bot.handlers.common import show
 from bot.keyboards import btn, markup, short
 from bot.services.jobs import run_sync, send_backup
+from bot.services.reports import send_weekly_report
 
 router = Router(name="admin_panel")
 
@@ -200,7 +201,14 @@ async def adm_stats(call: CallbackQuery, session: AsyncSession) -> None:
     if top_files:
         lines += ["", "<b>🔥 أكثر الملفات تحميلاً</b>"]
         lines += [f"{i}. {html.escape(short(n, 40))} — {d}" for i, (n, d) in enumerate(top_files, 1)]
-    await show(call, "\n".join(lines), markup([back_to_panel()]))
+    rows = [[btn("📊 التقرير الأسبوعي الآن", AdmCB(a="weekly"))], back_to_panel()]
+    await show(call, "\n".join(lines), markup(rows))
+
+
+@router.callback_query(AdmCB.filter(F.a == "weekly"))
+async def adm_weekly(call: CallbackQuery, ctx: AppContext, bot: Bot) -> None:
+    await call.answer()
+    await send_weekly_report(bot, ctx, chat_id=call.message.chat.id)
 
 
 # ---------- النسخ الاحتياطي ----------

@@ -6,46 +6,9 @@ from sqlalchemy import select
 from bot.callbacks import AllCB
 from bot.db.base import init_db, make_engine, make_session_maker
 from bot.db.models import File, Folder, Subject
-from bot.drive.client import FOLDER_MIME, DriveItem
 from bot.drive.sync import SyncService
 from bot import views
-
-PDF = "application/pdf"
-
-
-def folder(i, name):
-    return DriveItem(id=i, name=name, mime=FOLDER_MIME)
-
-
-def pdf(i, name, modified="2024-01-01T00:00:00Z"):
-    return DriveItem(id=i, name=name, mime=PDF, size=1000, modified=modified, created=modified)
-
-
-class FakeDrive:
-    def __init__(self):
-        self.tree = {
-            "root": [folder("s1", "RQITC732-قواعد معطيات 2"), folder("s2", "RQF104- رياضيات 1"), pdf("x", "readme.pdf")],
-            "s1": [
-                folder("s1t", "المحتوى العلمي للقسم النظري"),
-                folder("s1p", "المحتوى العلمي للعملي"),
-                folder("s1d", "توصيف المادة"),
-                folder("s1e", "سلم تصحيح دورة الفصل الثاني 2024-2025"),
-                folder("s1e2", "سلم تصحيح دورة الفصل الصيفي 2024-2025"),
-                pdf("s1g", "قائمة إنذار الحرمان.pdf"),
-            ],
-            "s1t": [pdf("t10", "10_ Joins Algorithms.pdf"), pdf("t2", "2_SQL.pdf"), folder("s1tr", "المراجع")],
-            "s1tr": [pdf("ref", "book.pdf")],
-            "s1p": [folder("s1pw", "وظائف ومشاريع"), pdf("p1", "lab1.pdf")],
-            "s1pw": [],
-            "s1d": [pdf("d1", "توصيف.pdf")],
-            "s1e": [pdf("e1", "سلم 1.pdf")],
-            "s1e2": [pdf("e2", "سلم 2.pdf")],
-            "s2": [folder("s2t", "المحتوى العلمي للقسم النظري")],
-            "s2t": [pdf("m1", "محاضرة 1.pdf")],
-        }
-
-    async def list_children(self, folder_id):
-        return list(self.tree.get(folder_id, []))
+from tests.fakes import FakeDrive, folder, pdf
 
 
 @pytest.fixture

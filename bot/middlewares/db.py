@@ -49,8 +49,10 @@ class DbMiddleware(BaseMiddleware):
                     if db_user.username != tg_user.username:
                         db_user.username = tg_user.username
                     if not db_user.last_active or now - db_user.last_active > timedelta(minutes=5):
-                        db_user.last_active = now
-                    await session.commit()
+                        self.ctx.activity.touch(tg_user.id)  # يُكتب دفعة واحدة بالخلفية
+            # commit يُرجع الاتصال لمجمع الاتصالات (ويُبقي db_user محمّلاً لأن expire_on_commit=False)،
+            # حتى لا يحجز كل حدث اتصالاً طوال مدته فيتزاحم مع طلبات أخرى تحتاج اتصالاً ثانياً
+            await session.commit()
             data["db_user"] = db_user
             data["is_admin"] = is_admin
 
@@ -65,5 +67,7 @@ class DbMiddleware(BaseMiddleware):
                     return None
 
             result = await handler(event, data)
-            await session.commit()
+            # لا نكتب شيئاً إذا لم يتغير شيء (أغلب الضغطات قراءة فقط)
+            if session.dirty or session.new or session.deleted:
+                await session.commit()
             return result

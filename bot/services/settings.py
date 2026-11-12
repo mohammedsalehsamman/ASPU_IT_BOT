@@ -11,6 +11,7 @@ DEFAULTS: dict[str, str] = {
     "registration_open": "1",
     "protect_content": "0",
     "maintenance": "0",
+    "daily_file_limit": "300",
     "admin_group_id": "",
     "storage_channel_id": "",
     "last_sync_report": "لم تتم أي مزامنة بعد.",

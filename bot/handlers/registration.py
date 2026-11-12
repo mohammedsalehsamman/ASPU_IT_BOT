@@ -1,8 +1,10 @@
-"""/start وطلب الانتساب: الاسم ← الرقم الجامعي ← السنة ← صورة البطاقة ← تأكيد."""
+"""/start وطلب الانتساب: الاسم ← الرقم الجامعي ← السنة ← تأكيد."""
 
 from __future__ import annotations
 
 import html
+import logging
+from datetime import timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
@@ -22,21 +24,32 @@ from bot.keyboards import btn, chunk, main_menu, markup
 from bot.services.notify import send_request
 from bot.utils.arabic import is_arabic_name, to_ascii_digits
 
+log = logging.getLogger(__name__)
+
 router = Router(name="registration")
 router.message.filter(F.chat.type == ChatType.PRIVATE)
 router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+
+REAPPLY_COOLDOWN = timedelta(minutes=30)
 
 
 class Reg(StatesGroup):
     name = State()
     uni_id = State()
     year = State()
-    photo = State()
     confirm = State()
 
 
 def _begin_kb():
     return markup([[btn("📝 تقديم طلب انتساب", RegCB(a="begin"))]])
+
+
+def _reapply_wait_minutes(user: User | None) -> int:
+    """كم دقيقة باقية قبل أن يستطيع الطالب المرفوض إعادة التقديم."""
+    if user is None or user.status != REJECTED or user.requested_at is None:
+        return 0
+    remaining = user.requested_at + REAPPLY_COOLDOWN - utcnow()
+    return max(0, int(remaining.total_seconds() // 60) + 1) if remaining.total_seconds() > 0 else 0
 
 
 @router.message(CommandStart())
@@ -76,17 +89,17 @@ async def cmd_start(
 async def _handle_deep_link(
     args: str | None, message: Message, session: AsyncSession, ctx: AppContext, bot: Bot, is_admin: bool
 ) -> None:
-    if not args:
+    if not args or len(args) > 32:
         return
     kind, _, raw_id = args.partition("_")
-    if not raw_id.isdigit():
+    if not raw_id.isdigit() or len(raw_id) > 9:
         return
     if kind == "f":
         await ctx.delivery.send(
             bot, message.chat.id, int(raw_id), user_id=message.from_user.id, is_admin=is_admin
         )
     elif kind == "s":
-        text, kb = await views.subject_view(session, int(raw_id))
+        text, kb = await views.subject_view(session, int(raw_id), user_id=message.from_user.id, is_admin=is_admin)
         await message.answer(text, reply_markup=kb)
 
 
@@ -104,6 +117,7 @@ async def cmd_cancel(message: Message, state: FSMContext, db_user: User | None, 
 async def cmd_help(message: Message) -> None:
     await message.answer(
         "ℹ️ <b>المساعدة</b>\n\n"
+        f"{texts.BTN_MY}: موادك التي اخترتها (تصلك إشعاراتها)\n"
         f"{texts.BTN_SUBJECTS}: تصفح المواد حسب السنة\n"
         f"{texts.BTN_SEARCH}: اكتب أي كلمة للبحث مباشرة\n"
         f"{texts.BTN_LATEST}: آخر الملفات المضافة\n"
@@ -124,9 +138,13 @@ async def reg_begin(call: CallbackQuery, state: FSMContext, db_user: User | None
     if not ctx.settings.get_bool("registration_open"):
         await call.answer(texts.REGISTRATION_CLOSED, show_alert=True)
         return
+    wait = _reapply_wait_minutes(db_user)
+    if wait:
+        await call.answer(texts.REAPPLY_WAIT.format(minutes=wait), show_alert=True)
+        return
     await state.set_state(Reg.name)
     await call.message.answer(
-        "1️⃣ أرسل <b>اسمك الثلاثي</b> باللغة العربية كما هو على البطاقة الجامعية:\n"
+        "1️⃣ أرسل <b>اسمك الثلاثي</b> باللغة العربية:\n"
         "<i>مثال: محمد أحمد الخطيب</i>\n\n/cancel للإلغاء"
     )
     await call.answer()
@@ -135,7 +153,7 @@ async def reg_begin(call: CallbackQuery, state: FSMContext, db_user: User | None
 @router.message(Reg.name, F.text)
 async def reg_name(message: Message, state: FSMContext) -> None:
     name = " ".join(message.text.split())
-    if not is_arabic_name(name, 3) or len(name) > 80:
+    if len(name) > 80 or not is_arabic_name(name, 3):
         await message.answer("⚠️ أرسل الاسم الثلاثي بالأحرف العربية فقط (3 كلمات على الأقل).")
         return
     await state.update_data(full_name=name)
@@ -158,8 +176,7 @@ async def reg_uni_id(message: Message, state: FSMContext, session: AsyncSession)
     )
     if taken:
         await message.answer(
-            "⚠️ هذا الرقم الجامعي مسجّل بحساب آخر.\n"
-            "إذا كان هذا خطأ، تواصل مع الإدارة. /cancel"
+            "⚠️ هذا الرقم الجامعي مسجّل بحساب آخر.\nإذا كان هذا خطأ، تواصل مع الإدارة. /cancel"
         )
         return
     await state.update_data(university_id=uni_id)
@@ -170,22 +187,13 @@ async def reg_uni_id(message: Message, state: FSMContext, session: AsyncSession)
 
 @router.callback_query(Reg.year, RegCB.filter(F.a == "year"))
 async def reg_year(call: CallbackQuery, callback_data: RegCB, state: FSMContext) -> None:
+    if callback_data.v not in texts.YEAR_NAMES:
+        await call.answer()
+        return
     await state.update_data(year=callback_data.v)
-    await state.set_state(Reg.photo)
-    await call.message.edit_text(f"3️⃣ السنة: <b>{texts.year_label(callback_data.v)}</b> ✅")
-    await call.message.answer(
-        "4️⃣ أرسل <b>صورة واضحة لبطاقتك الجامعية</b> 🪪\n(أرسلها كصورة وليس كملف)"
-    )
-    await call.answer()
-
-
-@router.message(Reg.photo, F.photo)
-async def reg_photo(message: Message, state: FSMContext) -> None:
-    photo_id = message.photo[-1].file_id
-    await state.update_data(photo=photo_id)
     await state.set_state(Reg.confirm)
     data = await state.get_data()
-    caption = (
+    text = (
         "📋 <b>راجع بياناتك قبل الإرسال</b>\n\n"
         f"👤 الاسم: {html.escape(data['full_name'])}\n"
         f"🎫 الرقم الجامعي: {data['university_id']}\n"
@@ -194,12 +202,8 @@ async def reg_photo(message: Message, state: FSMContext) -> None:
     kb = markup(
         [[btn("✅ تأكيد وإرسال", RegCB(a="confirm")), btn("✏️ إعادة الإدخال", RegCB(a="restart"))]]
     )
-    await message.answer_photo(photo_id, caption=caption, reply_markup=kb)
-
-
-@router.message(Reg.photo)
-async def reg_photo_invalid(message: Message) -> None:
-    await message.answer("⚠️ أرسل صورة البطاقة كصورة (📷) وليس كملف أو نص.")
+    await call.message.edit_text(text, reply_markup=kb)
+    await call.answer()
 
 
 @router.callback_query(Reg.confirm, RegCB.filter(F.a == "restart"))
@@ -222,6 +226,9 @@ async def reg_confirm(
 ) -> None:
     data = await state.get_data()
     await state.clear()
+    if db_user and db_user.status in (APPROVED, PENDING, BANNED):
+        await call.answer("لديك حساب أو طلب مسبق.", show_alert=True)
+        return
     user = db_user
     if user is None:
         user = User(tg_id=call.from_user.id)
@@ -230,11 +237,11 @@ async def reg_confirm(
     user.full_name = data["full_name"]
     user.university_id = data["university_id"]
     user.year = data["year"]
-    user.card_photo_file_id = data["photo"]
     user.status = PENDING
     user.reject_reason = None
     user.requested_at = utcnow()
     await session.commit()
+    log.info("registration request from %s (%s)", user.tg_id, user.university_id)
 
     await call.message.edit_reply_markup(reply_markup=None)
     await call.message.answer(
@@ -252,3 +259,8 @@ async def reg_stale(call: CallbackQuery) -> None:
 @router.message(StateFilter(Reg.name, Reg.uni_id))
 async def reg_text_expected(message: Message) -> None:
     await message.answer("⚠️ أرسل نصاً من فضلك. /cancel للإلغاء")
+
+
+@router.message(StateFilter(Reg.year, Reg.confirm))
+async def reg_button_expected(message: Message) -> None:
+    await message.answer("👆 اختر من الأزرار في الرسالة السابقة، أو /cancel للإلغاء.")

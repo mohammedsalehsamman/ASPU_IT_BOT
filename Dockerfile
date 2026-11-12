@@ -10,6 +10,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY bot ./bot
+# مستخدم عادي بدون صلاحيات root
+RUN useradd --create-home --uid 10001 botuser \
+    && mkdir -p /app/data \
+    && chown botuser:botuser /app/data
+
+COPY --chown=root:root bot ./bot
+
+USER botuser
 
 CMD ["python", "-m", "bot.main"]

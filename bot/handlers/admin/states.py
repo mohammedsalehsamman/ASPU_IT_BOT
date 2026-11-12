@@ -9,3 +9,4 @@ class AdminStates(StatesGroup):
     broadcast_message = State()
     add_admin = State()
     storage_channel = State()
+    daily_limit = State()

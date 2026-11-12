@@ -39,6 +39,16 @@ async def run_sync(bot: Bot, ctx: AppContext, report_chat_id: int | None = None)
     if notified:
         summary += f"\n📣 أُرسل إشعار لـ {notified} طالب."
 
+    # تسخين تلقائي: الملفات الجديدة/المعدلة تُرفع لقناة التخزين لتصل للطلاب فوراً
+    channel = ctx.storage_channel_id
+    if channel and (report.new_file_ids or report.updated) and not ctx.delivery.warming:
+        summary += "\n🔥 بدأ رفع الملفات الجديدة لقناة التخزين بالخلفية."
+
+        async def quiet(text: str) -> None:
+            log.info("auto-warm: %s", text)
+
+        ctx.spawn(ctx.delivery.warm_cache(bot, channel, quiet))
+
     if report_chat_id:
         try:
             await bot.send_message(report_chat_id, summary)

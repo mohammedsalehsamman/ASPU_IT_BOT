@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import logging
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
@@ -20,6 +21,7 @@ from bot.handlers.common import show
 from bot.keyboards import btn, markup, short
 from bot.utils.arabic import to_ascii_digits
 
+audit = logging.getLogger("audit")
 router = Router(name="admin_settings")
 
 TOGGLES = {
@@ -36,6 +38,10 @@ def _settings_view(ctx: AppContext):
         state = ctx.settings.get_bool(key)
         lines.append(f"{label}: {'🟢 ' + on if state else '🔴 ' + off}")
         rows.append([btn(f"{label}: {on if state else off}", SetCB(a=code))])
+    limit = ctx.settings.get_int("daily_file_limit")
+    limit_text = f"{limit} ملف / 24 ساعة" if limit else "بلا حد"
+    lines.append(f"📥 حد التحميل لكل طالب: {limit_text}")
+    rows.append([btn(f"📥 حد التحميل: {limit_text}", SetCB(a="limit"))])
     group = ctx.admin_group_id
     channel = ctx.storage_channel_id
     lines.append(f"\n👥 مجموعة الإدارة: {'<code>' + str(group) + '</code>' if group else 'غير محددة (الطلبات تصل للخاص)'}")
@@ -57,8 +63,39 @@ async def settings_menu(call: CallbackQuery, state: FSMContext, ctx: AppContext)
 @router.callback_query(SetCB.filter(F.a.in_(TOGGLES)))
 async def toggle_setting(call: CallbackQuery, callback_data: SetCB, ctx: AppContext) -> None:
     key = TOGGLES[callback_data.a][0]
-    await ctx.settings.toggle(key)
+    value = await ctx.settings.toggle(key)
+    audit.info("admin %s set %s=%s", call.from_user.id, key, value)
     await show(call, *_settings_view(ctx))
+
+
+# ---------- حد التحميل اليومي ----------
+
+
+@router.callback_query(SetCB.filter(F.a == "limit"))
+async def limit_prompt(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AdminStates.daily_limit)
+    await call.message.answer(
+        "📥 أرسل الحد الأقصى لعدد الملفات لكل طالب خلال 24 ساعة.\n"
+        "أرسل 0 لإلغاء الحد. (المقترح: 300) /cancel للإلغاء"
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.daily_limit, F.text)
+async def limit_set(message: Message, state: FSMContext, ctx: AppContext) -> None:
+    raw = to_ascii_digits(message.text.strip())
+    if raw.startswith("/"):
+        await state.clear()
+        await message.answer(texts.CANCELLED)
+        return
+    if not raw.isdigit() or int(raw) > 100000:
+        await message.answer("⚠️ أرسل رقماً صحيحاً (0 = بلا حد).")
+        return
+    await state.clear()
+    await ctx.settings.set("daily_file_limit", int(raw))
+    audit.info("admin %s set daily_file_limit=%s", message.from_user.id, raw)
+    text, kb = _settings_view(ctx)
+    await message.answer(text, reply_markup=kb)
 
 
 # ---------- المشرفون ----------

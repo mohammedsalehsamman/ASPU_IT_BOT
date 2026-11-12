@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, and_
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, and_
 from sqlalchemy.orm import Mapped, mapped_column
 
 from bot.db.base import Base, utcnow
@@ -30,7 +30,6 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(128), default="")
     university_id: Mapped[str | None] = mapped_column(String(32), index=True)
     year: Mapped[int | None] = mapped_column(Integer)
-    card_photo_file_id: Mapped[str | None] = mapped_column(String(256))
     status: Mapped[str] = mapped_column(String(16), default=PENDING, index=True)
     reject_reason: Mapped[str | None] = mapped_column(String(256))
     is_admin: Mapped[bool] = mapped_column(default=False)
@@ -113,11 +112,25 @@ class Favorite(Base):
 
 class DownloadLog(Base):
     __tablename__ = "download_logs"
+    __table_args__ = (Index("ix_download_user_ts", "user_id", "ts"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
     file_id: Mapped[int] = mapped_column(Integer, index=True)
     ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class UserSubject(Base):
+    """«موادي»: المواد التي اختارها الطالب (قد تكون من سنوات مختلفة)."""
+
+    __tablename__ = "user_subjects"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.tg_id", ondelete="CASCADE"), primary_key=True
+    )
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
 
 
 class Setting(Base):

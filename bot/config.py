@@ -31,6 +31,9 @@ class Config(BaseSettings):
 
     sync_interval_hours: int = 6
     backup_hour: int = 3
+    # التقرير الأسبوعي: اليوم (mon..sun) والساعة
+    weekly_report_day: str = "sat"
+    weekly_report_hour: int = 9
     timezone: str = "Asia/Damascus"
     log_level: str = "INFO"
 
