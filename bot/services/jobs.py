@@ -1,0 +1,76 @@
+"""المهام الدورية: المزامنة والنسخ الاحتياطي."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.types import FSInputFile
+
+from bot.context import AppContext
+from bot.drive.sync import SyncReport
+from bot.services.notify import notify_new_files, send_to_admins
+
+log = logging.getLogger(__name__)
+
+KEEP_BACKUPS = 7
+
+
+async def run_sync(bot: Bot, ctx: AppContext, report_chat_id: int | None = None) -> SyncReport | None:
+    """تشغيل المزامنة. report_chat_id = إرسال التقرير لهذه المحادثة دائماً (مزامنة يدوية)."""
+    if ctx.sync.lock.locked():
+        return None
+    log.info("sync started")
+    report = await ctx.sync.run()
+    log.info("sync finished: %s new, %s updated, %s removed, %s errors",
+             len(report.new_file_ids), report.updated, report.removed, len(report.errors))
+    summary = report.summary()
+    await ctx.settings.set("last_sync_report", summary)
+    await ctx.settings.set("last_sync_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+    notified = 0
+    if report.new_file_ids and not report.initial:
+        notified = await notify_new_files(bot, ctx, report.new_file_ids)
+    if notified:
+        summary += f"\n📣 أُرسل إشعار لـ {notified} طالب."
+
+    if report_chat_id:
+        try:
+            await bot.send_message(report_chat_id, summary)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            pass
+    elif report.has_changes or report.errors:
+        await send_to_admins(bot, ctx, summary)
+    return report
+
+
+def make_backup(db_path: str) -> Path:
+    src_path = Path(db_path)
+    backup_dir = src_path.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    dst_path = backup_dir / f"bot-{datetime.now():%Y%m%d-%H%M%S}.db"
+    src = sqlite3.connect(src_path)
+    dst = sqlite3.connect(dst_path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    for old in sorted(backup_dir.glob("bot-*.db"))[:-KEEP_BACKUPS]:
+        old.unlink(missing_ok=True)
+    return dst_path
+
+
+async def send_backup(bot: Bot, ctx: AppContext, chat_ids: list[int] | None = None) -> None:
+    path = await asyncio.to_thread(make_backup, ctx.config.database_path)
+    caption = f"💾 نسخة احتياطية لقاعدة البيانات\n🕒 {datetime.now():%Y-%m-%d %H:%M}"
+    for chat_id in chat_ids or sorted(ctx.config.admins):
+        try:
+            await bot.send_document(chat_id, FSInputFile(path), caption=caption)
+        except (TelegramBadRequest, TelegramForbiddenError) as e:
+            log.warning("backup send failed to %s: %s", chat_id, e)

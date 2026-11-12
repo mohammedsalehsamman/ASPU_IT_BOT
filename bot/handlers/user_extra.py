@@ -1,0 +1,149 @@
+"""آخر الإضافات، المفضلة، حسابي، التواصل مع الإدارة."""
+
+from __future__ import annotations
+
+import html
+
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot import texts, views
+from bot.callbacks import AccCB
+from bot.context import AppContext
+from bot.db.models import DownloadLog, Favorite, SupportLink, User
+from bot.filters import IsApproved
+from bot.handlers.common import show
+from bot.keyboards import btn, main_menu, markup
+from bot.services.notify import admin_targets
+
+router = Router(name="user_extra")
+router.message.filter(F.chat.type == ChatType.PRIVATE, IsApproved())
+router.callback_query.filter(IsApproved())
+
+
+class Support(StatesGroup):
+    waiting = State()
+
+
+@router.message(F.text == texts.BTN_LATEST)
+async def latest(message: Message, session: AsyncSession) -> None:
+    text, kb = await views.latest_view(session)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_FAVS)
+async def favorites(message: Message, session: AsyncSession) -> None:
+    text, kb = await views.favorites_view(session, message.from_user.id)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_SEARCH)
+async def search_prompt(message: Message) -> None:
+    await message.answer(texts.SEARCH_PROMPT)
+
+
+# ---------- حسابي ----------
+
+
+async def _account_view(session: AsyncSession, user: User):
+    downloads = await session.scalar(
+        select(func.count()).select_from(DownloadLog).where(DownloadLog.user_id == user.tg_id)
+    )
+    favs = await session.scalar(
+        select(func.count()).select_from(Favorite).where(Favorite.user_id == user.tg_id)
+    )
+    text = (
+        "👤 <b>حسابي</b>\n\n"
+        f"الاسم: {html.escape(user.full_name)}\n"
+        f"الرقم الجامعي: <code>{html.escape(user.university_id or '-')}</code>\n"
+        f"السنة: {texts.year_label(user.year)}\n"
+        f"الحالة: {texts.STATUS_LABELS.get(user.status, user.status)}\n"
+        f"📥 التحميلات: {downloads or 0} • ⭐ المفضلة: {favs or 0}\n\n"
+        "لتغيير السنة تواصل مع الإدارة."
+    )
+    kb = markup(
+        [[btn(("🔔 الإشعارات: مفعّلة" if user.notify_new_files else "🔕 الإشعارات: متوقفة"), AccCB(a="notify"))]]
+    )
+    return text, kb
+
+
+@router.message(F.text == texts.BTN_ACCOUNT)
+async def account(message: Message, session: AsyncSession, db_user: User | None) -> None:
+    if db_user is None:
+        return
+    text, kb = await _account_view(session, db_user)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(AccCB.filter(F.a == "notify"))
+async def toggle_notify(call: CallbackQuery, session: AsyncSession, db_user: User | None) -> None:
+    if db_user is None:
+        await call.answer()
+        return
+    db_user.notify_new_files = not db_user.notify_new_files
+    await session.commit()
+    await show(call, *await _account_view(session, db_user))
+
+
+# ---------- التواصل مع الإدارة ----------
+
+
+@router.message(F.text == texts.BTN_SUPPORT)
+async def support_start(message: Message, state: FSMContext) -> None:
+    await state.set_state(Support.waiting)
+    await message.answer(
+        "📞 اكتب رسالتك للإدارة (نص، صورة أو ملف) وسنرد عليك هنا.\n/cancel للإلغاء"
+    )
+
+
+@router.message(Support.waiting)
+async def support_send(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    db_user: User | None,
+    ctx: AppContext,
+    bot: Bot,
+    is_admin: bool,
+) -> None:
+    await state.clear()
+    name = html.escape(db_user.full_name if db_user else message.from_user.full_name)
+    header = (
+        f"📩 <b>رسالة من طالب</b>\n👤 {name} • {texts.year_label(db_user.year if db_user else None)}\n"
+        f"🆔 <code>{message.from_user.id}</code>\n\n↩️ رد على هذه الرسالة أو على الرسالة التالية للإجابة."
+    )
+    delivered = False
+    for chat_id in admin_targets(ctx):
+        try:
+            h = await bot.send_message(chat_id, header)
+            c = await message.copy_to(chat_id)
+            session.add(SupportLink(chat_id=chat_id, message_id=h.message_id, user_id=message.from_user.id))
+            session.add(SupportLink(chat_id=chat_id, message_id=c.message_id, user_id=message.from_user.id))
+            delivered = True
+        except (TelegramBadRequest, TelegramForbiddenError):
+            continue
+    await session.commit()
+    if delivered:
+        await message.answer("✅ وصلت رسالتك للإدارة، سيصلك الرد هنا.", reply_markup=main_menu(is_admin))
+    else:
+        await message.answer("⚠️ تعذر إيصال الرسالة حالياً، حاول لاحقاً.", reply_markup=main_menu(is_admin))
+
+
+# ---------- البحث النصي (آخر معالج للرسائل النصية) ----------
+
+
+@router.message(StateFilter(None), F.text, ~F.text.startswith("/"))
+async def text_search(message: Message, session: AsyncSession) -> None:
+    query = message.text.strip()
+    if len(query) < 2:
+        await message.answer(texts.SEARCH_SHORT)
+        return
+    text, kb = await views.search_view(session, query[:60])
+    await message.answer(text, reply_markup=kb)

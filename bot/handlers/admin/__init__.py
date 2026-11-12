@@ -1,0 +1,19 @@
+from aiogram import Router
+
+from bot.filters import IsAdmin
+from bot.handlers.admin import broadcast, panel, requests, settings, students, subjects
+
+
+def build_admin_router() -> Router:
+    router = Router(name="admin")
+    router.message.filter(IsAdmin())
+    router.callback_query.filter(IsAdmin())
+    router.include_routers(
+        requests.router,
+        students.router,
+        subjects.router,
+        broadcast.router,
+        settings.router,
+        panel.router,  # الأخير: يحوي رد الدعم والأوامر العامة
+    )
+    return router

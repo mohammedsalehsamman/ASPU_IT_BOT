@@ -1,0 +1,225 @@
+"""لوحة الإدارة الرئيسية، Drive، الإحصائيات، النسخ الاحتياطي، الرد على الطلاب."""
+
+from __future__ import annotations
+
+import html
+from datetime import timedelta
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot import texts
+from bot.callbacks import AdmCB
+from bot.context import AppContext
+from bot.db.base import utcnow
+from bot.db.models import (
+    APPROVED,
+    PENDING,
+    DownloadLog,
+    File,
+    Subject,
+    User,
+)
+from bot.filters import SupportReply
+from bot.handlers.common import show
+from bot.keyboards import btn, markup, short
+from bot.services.jobs import run_sync, send_backup
+
+router = Router(name="admin_panel")
+
+
+async def panel_view(session: AsyncSession):
+    pending = await session.scalar(select(func.count()).where(User.status == PENDING)) or 0
+    approved = await session.scalar(select(func.count()).where(User.status == APPROVED)) or 0
+    text = (
+        "🛠 <b>لوحة الإدارة</b>\n\n"
+        f"👥 الطلاب المقبولون: {approved}\n"
+        f"⏳ طلبات معلقة: {pending}"
+    )
+    rows = [
+        [btn(f"📝 الطلبات المعلقة ({pending})", AdmCB(a="requests"))],
+        [btn("👥 الطلاب", AdmCB(a="students")), btn("📚 المواد", AdmCB(a="subjects"))],
+        [btn("🔄 Google Drive", AdmCB(a="drive")), btn("📢 إذاعة", AdmCB(a="broadcast"))],
+        [btn("📊 إحصائيات", AdmCB(a="stats")), btn("⚙️ الإعدادات", AdmCB(a="settings"))],
+        [btn("💾 نسخة احتياطية", AdmCB(a="backup"))],
+    ]
+    return text, markup(rows)
+
+
+def back_to_panel() -> list:
+    return [btn("🔙 لوحة الإدارة", AdmCB(a="home"))]
+
+
+@router.message(Command("admin"))
+@router.message(F.text == texts.BTN_ADMIN)
+async def cmd_admin(message: Message, session: AsyncSession) -> None:
+    text, kb = await panel_view(session)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(AdmCB.filter(F.a == "home"))
+async def adm_home(call: CallbackQuery, session: AsyncSession) -> None:
+    await show(call, *await panel_view(session))
+
+
+@router.message(Command("set_admin_group"))
+async def set_admin_group(message: Message, ctx: AppContext) -> None:
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("أرسل هذا الأمر داخل مجموعة الإدارة.")
+        return
+    await ctx.settings.set("admin_group_id", message.chat.id)
+    await message.answer(
+        "✅ تم اعتماد هذه المجموعة كمجموعة الإدارة.\n"
+        "ستصل هنا طلبات الانتساب ورسائل الطلاب وتقارير المزامنة."
+    )
+
+
+@router.message(Command("unset_admin_group"))
+async def unset_admin_group(message: Message, ctx: AppContext) -> None:
+    await ctx.settings.set("admin_group_id", "")
+    await message.answer("✅ ستصل الطلبات للأدمن في الخاص بدلاً من المجموعة.")
+
+
+# ---------- Drive ----------
+
+
+def _drive_view(ctx: AppContext):
+    last = ctx.settings.get("last_sync_at") or "—"
+    cached_note = "🔥 تسخين الكاش يعمل الآن…" if ctx.delivery.warming else ""
+    running = "⏳ المزامنة تعمل الآن…" if ctx.sync.lock.locked() else ""
+    text = (
+        "🔄 <b>Google Drive</b>\n\n"
+        f"🕒 آخر مزامنة: {last}\n"
+        f"⏱ مزامنة تلقائية كل {ctx.config.sync_interval_hours} ساعات\n"
+        f"{running}{cached_note}\n\n"
+        f"{ctx.settings.get('last_sync_report')}"
+    )
+    rows = [
+        [btn("🔄 مزامنة الآن", AdmCB(a="sync"))],
+        [btn("🔥 تسخين الكاش (رفع كل الملفات مسبقاً)", AdmCB(a="warm"))],
+        back_to_panel(),
+    ]
+    return text, markup(rows)
+
+
+@router.callback_query(AdmCB.filter(F.a == "drive"))
+async def adm_drive(call: CallbackQuery, ctx: AppContext) -> None:
+    await show(call, *_drive_view(ctx))
+
+
+@router.callback_query(AdmCB.filter(F.a == "sync"))
+async def adm_sync(call: CallbackQuery, ctx: AppContext, bot: Bot) -> None:
+    if ctx.sync.lock.locked():
+        await call.answer("⏳ المزامنة تعمل حالياً، انتظر انتهاءها.", show_alert=True)
+        return
+    await call.answer("🔄 بدأت المزامنة، سيصلك التقرير عند الانتهاء.", show_alert=True)
+    ctx.spawn(run_sync(bot, ctx, report_chat_id=call.message.chat.id))
+
+
+@router.callback_query(AdmCB.filter(F.a == "warm"))
+async def adm_warm(call: CallbackQuery, ctx: AppContext, bot: Bot) -> None:
+    channel = ctx.storage_channel_id
+    if not channel:
+        await call.answer(
+            "حدد قناة التخزين أولاً من ⚙️ الإعدادات ← قناة التخزين.", show_alert=True
+        )
+        return
+    if ctx.delivery.warming:
+        await call.answer("🔥 يعمل مسبقاً.", show_alert=True)
+        return
+    chat_id = call.message.chat.id
+    await call.answer("🔥 بدأ التسخين بالخلفية.")
+
+    async def progress(text: str) -> None:
+        try:
+            await bot.send_message(chat_id, text)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            pass
+
+    ctx.spawn(ctx.delivery.warm_cache(bot, channel, progress))
+
+
+# ---------- الإحصائيات ----------
+
+
+@router.callback_query(AdmCB.filter(F.a == "stats"))
+async def adm_stats(call: CallbackQuery, session: AsyncSession) -> None:
+    now = utcnow()
+    by_status = dict((await session.execute(select(User.status, func.count()).group_by(User.status))).all())
+    by_year = dict(
+        (
+            await session.execute(
+                select(User.year, func.count()).where(User.status == APPROVED).group_by(User.year)
+            )
+        ).all()
+    )
+    active_day = await session.scalar(select(func.count()).where(User.last_active >= now - timedelta(days=1)))
+    active_week = await session.scalar(select(func.count()).where(User.last_active >= now - timedelta(days=7)))
+    files_total = await session.scalar(select(func.count()).where(File.removed.is_(False)))
+    files_cached = await session.scalar(
+        select(func.count()).where(File.removed.is_(False), File.tg_file_id.is_not(None))
+    )
+    subjects_total = await session.scalar(select(func.count()).where(Subject.removed.is_(False)))
+    dl_total = await session.scalar(select(func.count()).select_from(DownloadLog))
+    dl_day = await session.scalar(select(func.count()).where(DownloadLog.ts >= now - timedelta(days=1)))
+    top_files = (
+        await session.execute(
+            select(File.name, File.downloads).where(File.downloads > 0).order_by(File.downloads.desc()).limit(10)
+        )
+    ).all()
+    top_subjects = (
+        await session.execute(
+            select(Subject.name, func.sum(File.downloads).label("d"))
+            .join(File, File.subject_id == Subject.id)
+            .group_by(Subject.id)
+            .having(func.sum(File.downloads) > 0)
+            .order_by(func.sum(File.downloads).desc())
+            .limit(5)
+        )
+    ).all()
+
+    lines = [
+        "📊 <b>الإحصائيات</b>\n",
+        "<b>الطلاب</b>",
+        *(f"{texts.STATUS_LABELS.get(k, k)}: {v}" for k, v in by_status.items()),
+        "",
+        "<b>المقبولون حسب السنة</b>",
+        *(f"• {texts.year_label(y)}: {n}" for y, n in sorted(by_year.items(), key=lambda x: x[0] or 0)),
+        "",
+        f"🟢 نشطون اليوم: {active_day} • هذا الأسبوع: {active_week}",
+        f"📚 المواد: {subjects_total} • 📄 الملفات: {files_total} (مرفوع لتيليغرام: {files_cached})",
+        f"📥 التحميلات: {dl_total} (اليوم: {dl_day})",
+    ]
+    if top_subjects:
+        lines += ["", "<b>🏆 أكثر المواد تحميلاً</b>"]
+        lines += [f"{i}. {html.escape(short(n, 40))} — {d}" for i, (n, d) in enumerate(top_subjects, 1)]
+    if top_files:
+        lines += ["", "<b>🔥 أكثر الملفات تحميلاً</b>"]
+        lines += [f"{i}. {html.escape(short(n, 40))} — {d}" for i, (n, d) in enumerate(top_files, 1)]
+    await show(call, "\n".join(lines), markup([back_to_panel()]))
+
+
+# ---------- النسخ الاحتياطي ----------
+
+
+@router.callback_query(AdmCB.filter(F.a == "backup"))
+async def adm_backup(call: CallbackQuery, ctx: AppContext, bot: Bot) -> None:
+    await call.answer("💾 جارٍ تجهيز النسخة…")
+    await send_backup(bot, ctx, [call.from_user.id])
+
+
+# ---------- رد الأدمن على رسائل الطلاب ----------
+
+
+@router.message(SupportReply())
+async def support_reply(message: Message, support_user_id: int, bot: Bot) -> None:
+    try:
+        await bot.send_message(support_user_id, "📩 <b>رد من الإدارة:</b>")
+        await message.copy_to(support_user_id)
+        await message.reply("✅ تم إرسال الرد للطالب.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.reply("⚠️ تعذر إرسال الرد (ربما حظر الطالب البوت).")

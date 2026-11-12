@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    container_name: aspu-it-bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # قاعدة البيانات، النسخ الاحتياطية، السجلات، وملف خريطة المواد
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
