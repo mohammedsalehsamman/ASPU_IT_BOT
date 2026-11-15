@@ -25,6 +25,9 @@ DEFAULTS: dict[str, str] = {
     "weekly_report_day": "",
     "weekly_report_hour": "",
     "reapply_cooldown_min": "",
+    "exam_reminder_hour": "",
+    # مساهمات الطلاب
+    "contributions_open": "1",
 }
 
 

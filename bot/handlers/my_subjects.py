@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts, views
 from bot.callbacks import MyCB
+from bot.context import AppContext
 from bot.db.models import UserSubject
 from bot.filters import IsApproved
 from bot.handlers.common import show
@@ -74,11 +75,16 @@ async def my_toggle_in_list(call: CallbackQuery, callback_data: MyCB, session: A
 
 
 @router.callback_query(MyCB.filter(F.a == "ts"))
-async def my_toggle_from_subject(call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool) -> None:
+async def my_toggle_from_subject(
+    call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool, ctx: AppContext
+) -> None:
     note = await _toggle(session, call.from_user.id, callback_data.id, is_admin)
     if note is None:
         await call.answer(texts.SUBJECT_UNAVAILABLE, show_alert=True)
         return
-    text, kb = await views.subject_view(session, callback_data.id, user_id=call.from_user.id, is_admin=is_admin)
+    text, kb = await views.subject_view(
+        session, callback_data.id, user_id=call.from_user.id, is_admin=is_admin,
+        can_contribute=ctx.settings.get_bool("contributions_open"),
+    )
     await call.answer(note)
     await show(call, text, kb)

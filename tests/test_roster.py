@@ -10,7 +10,7 @@ from bot.callbacks import RegCB, SetCB
 from bot.db.models import APPROVED, PENDING, User
 from bot.services import roster
 from bot.services.schedule import add_jobs
-from tests.fakes import build_app, callback_update, message_update
+from tests.fakes import build_app, callback_update, document_update, message_update
 
 ADMIN = 1000
 STUDENT = 2000
@@ -145,9 +145,9 @@ async def test_admin_roster_screens(app, monkeypatch):
 
     monkeypatch.setattr(type(app.bot), "download", fake_download)
     await app.feed(callback_update(ADMIN, SetCB(a="rup")))
-    await app.feed(_document_update(ADMIN, "students.xlsx"))
+    await app.feed(document_update(ADMIN, "students.xlsx"))
     assert "بصيغة" in app.session.texts_to(ADMIN)[-1]
-    await app.feed(_document_update(ADMIN, "students.csv"))
+    await app.feed(document_update(ADMIN, "students.csv"))
     assert any("تم استيراد <b>1</b> طالب" in t for t in app.session.texts_to(ADMIN))
     async with app.sm() as s:
         assert await roster.roster_count(s) == 1
@@ -163,24 +163,6 @@ async def test_admin_roster_screens(app, monkeypatch):
         assert await roster.roster_count(s) == 0
 
 
-def _document_update(uid, file_name):
-    from datetime import datetime
-
-    from aiogram.types import Chat, Document, Message, Update
-
-    from tests.fakes import tg_user
-
-    n = int(datetime.now().timestamp() * 1000) % 10**9
-    return Update(
-        update_id=n,
-        message=Message(
-            message_id=n,
-            date=datetime.now(),
-            chat=Chat(id=uid, type="private"),
-            from_user=tg_user(uid),
-            document=Document(file_id="doc", file_unique_id="u", file_name=file_name, file_size=100),
-        ),
-    )
 
 
 # ---------- المواعيد ----------

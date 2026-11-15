@@ -60,6 +60,21 @@ class RegCB(CallbackData, prefix="rg"):
     v: int = 0
 
 
+class CtbCB(CallbackData, prefix="ct"):
+    """مساهمات الطلاب. a: new|list|get|send|cancel (طالب)، ok|no|rs|back|del|delyes|pending (أدمن)."""
+
+    a: str
+    id: int = 0  # رقم المساهمة
+    sid: int = 0  # رقم المادة
+    v: int = 0
+    p: int = 0
+
+
+class ExamCB(CallbackData, prefix="xm"):
+    a: str  # mine | year
+    v: int = 0
+
+
 # ---------- الأدمن ----------
 class AdmCB(CallbackData, prefix="ad"):
     a: str
@@ -97,4 +112,12 @@ class BcCB(CallbackData, prefix="bc"):
 
 class SetCB(CallbackData, prefix="se"):
     a: str
+    v: int = 0
+
+
+class AExCB(CallbackData, prefix="ax"):
+    """إدارة الامتحانات."""
+
+    a: str
+    id: int = 0
     v: int = 0

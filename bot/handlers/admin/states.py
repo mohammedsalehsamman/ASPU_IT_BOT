@@ -12,3 +12,6 @@ class AdminStates(StatesGroup):
     daily_limit = State()
     roster_upload = State()
     number_input = State()
+    exam_upload = State()
+    exam_when = State()
+    exam_place = State()

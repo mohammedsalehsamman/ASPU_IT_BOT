@@ -10,12 +10,14 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from bot.context import AppContext
+from bot.services.exams import send_exam_reminders
 from bot.services.jobs import run_sync, send_backup
 from bot.services.reports import send_weekly_report
+from bot.texts import WEEKDAYS
 
 log = logging.getLogger(__name__)
 
-WEEKDAYS = ("sat", "sun", "mon", "tue", "wed", "thu", "fri")
+__all__ = ["WEEKDAYS", "add_jobs", "apply_schedule"]
 
 
 def _triggers(ctx: AppContext) -> dict:
@@ -26,11 +28,17 @@ def _triggers(ctx: AppContext) -> dict:
         "weekly": CronTrigger(
             day_of_week=ctx.weekly_report_day, hour=ctx.weekly_report_hour, minute=0, timezone=tz
         ),
+        "exam_reminder": CronTrigger(hour=ctx.exam_reminder_hour, minute=0, timezone=tz),
     }
 
 
 def add_jobs(scheduler: BaseScheduler, bot: Bot, ctx: AppContext) -> None:
-    funcs = {"sync": run_sync, "backup": send_backup, "weekly": send_weekly_report}
+    funcs = {
+        "sync": run_sync,
+        "backup": send_backup,
+        "weekly": send_weekly_report,
+        "exam_reminder": send_exam_reminders,
+    }
     for job_id, trigger in _triggers(ctx).items():
         scheduler.add_job(
             funcs[job_id], trigger, args=[bot, ctx], id=job_id, max_instances=1, coalesce=True,

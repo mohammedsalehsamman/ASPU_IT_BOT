@@ -32,6 +32,7 @@ TOGGLES = {
     "reg": ("registration_open", "📝 التسجيل", "مفتوح", "مغلق"),
     "prot": ("protect_content", "🔒 حماية المحتوى (منع التوجيه والحفظ)", "مفعّلة", "متوقفة"),
     "maint": ("maintenance", "🛠 وضع الصيانة", "مفعّل", "متوقف"),
+    "ctb": ("contributions_open", "📤 مساهمات الطلاب", "مفتوحة", "مغلقة"),
 }
 
 
@@ -345,11 +346,9 @@ NUM_FIELDS = [
     ("backup_hour", "💾 ساعة النسخة الاحتياطية اليومية", 0, 23, ""),
     ("weekly_report_hour", "📊 ساعة التقرير الأسبوعي", 0, 23, ""),
     ("reapply_cooldown_min", "⏳ مهلة إعادة التقديم بعد الرفض", 0, 1440, "دقيقة"),
+    ("exam_reminder_hour", "📅 ساعة تذكير الامتحانات (مساء اليوم السابق)", 0, 23, ""),
 ]
-WEEKDAY_NAMES = {
-    "sat": "السبت", "sun": "الأحد", "mon": "الاثنين", "tue": "الثلاثاء",
-    "wed": "الأربعاء", "thu": "الخميس", "fri": "الجمعة",
-}
+WEEKDAY_NAMES = texts.WEEKDAY_NAMES
 SCHEDULE_KEYS = [f[0] for f in NUM_FIELDS] + ["weekly_report_day"]
 
 
@@ -359,11 +358,12 @@ def _num_value(ctx: AppContext, key: str) -> int:
         "backup_hour": ctx.backup_hour,
         "weekly_report_hour": ctx.weekly_report_hour,
         "reapply_cooldown_min": ctx.reapply_cooldown_minutes,
+        "exam_reminder_hour": ctx.exam_reminder_hour,
     }[key]
 
 
 def _fmt(key: str, value: int, unit: str) -> str:
-    if key in ("backup_hour", "weekly_report_hour"):
+    if key in ("backup_hour", "weekly_report_hour", "exam_reminder_hour"):
         return f"{value:02d}:00"
     return f"{value} {unit}"
 

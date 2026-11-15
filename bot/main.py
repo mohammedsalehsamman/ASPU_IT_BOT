@@ -26,7 +26,16 @@ from bot.db.base import init_db, make_engine, make_session_maker
 from bot.db.models import Subject
 from bot.drive.client import DriveClient
 from bot.drive.sync import SyncService
-from bot.handlers import browse, fallback, inline, my_subjects, registration, user_extra
+from bot.handlers import (
+    browse,
+    contributions,
+    exams,
+    fallback,
+    inline,
+    my_subjects,
+    registration,
+    user_extra,
+)
 from bot.handlers.admin import build_admin_router
 from bot.middlewares.db import DbMiddleware
 from bot.middlewares.throttle import ThrottleMiddleware
@@ -89,11 +98,14 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         throttle = ThrottleMiddleware(rate=throttle_rate, burst=burst)
         dp.message.outer_middleware(throttle)
         dp.callback_query.outer_middleware(throttle)
+        dp.inline_query.outer_middleware(throttle)  # كل استعلام مضمّن = بحث في قاعدة البيانات
     dp.include_routers(
         build_admin_router(),
         registration.router,
         browse.router,
         my_subjects.router,
+        contributions.router,
+        exams.router,
         user_extra.router,
         inline.router,
         fallback.router,

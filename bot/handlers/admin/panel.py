@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import logging
 from datetime import timedelta
 
 from aiogram import Bot, F, Router
@@ -27,22 +28,33 @@ from bot.db.models import (
 from bot.filters import SupportReply
 from bot.handlers.common import show
 from bot.keyboards import btn, markup, short
+from bot.services.contributions import pending_count as pending_contributions_count
 from bot.services.jobs import run_sync, send_backup
 from bot.services.reports import send_weekly_report
 
 router = Router(name="admin_panel")
+audit = logging.getLogger("audit")
 
 
-async def panel_view(session: AsyncSession):
+def contributions_toggle_button(ctx: AppContext):
+    is_open = ctx.settings.get_bool("contributions_open")
+    return btn(f"📤 رفع المساهمات: {'🟢 مفتوح' if is_open else '🔴 موقوف'}", AdmCB(a="ctbtoggle"))
+
+
+async def panel_view(session: AsyncSession, ctx: AppContext):
     pending = await session.scalar(select(func.count()).where(User.status == PENDING)) or 0
     approved = await session.scalar(select(func.count()).where(User.status == APPROVED)) or 0
+    contribs = await pending_contributions_count(session)
     text = (
         "🛠 <b>لوحة الإدارة</b>\n\n"
         f"👥 الطلاب المقبولون: {approved}\n"
-        f"⏳ طلبات معلقة: {pending}"
+        f"⏳ طلبات معلقة: {pending}\n"
+        f"📤 مساهمات تنتظر المراجعة: {contribs}"
     )
     rows = [
         [btn(f"📝 الطلبات المعلقة ({pending})", AdmCB(a="requests"))],
+        [btn(f"📤 المساهمات ({contribs})", AdmCB(a="contribs")), btn("📅 الامتحانات", AdmCB(a="exams"))],
+        [contributions_toggle_button(ctx)],
         [btn("👥 الطلاب", AdmCB(a="students")), btn("📚 المواد", AdmCB(a="subjects"))],
         [btn("🔄 Google Drive", AdmCB(a="drive")), btn("📢 إذاعة", AdmCB(a="broadcast"))],
         [btn("📊 إحصائيات", AdmCB(a="stats")), btn("⚙️ الإعدادات", AdmCB(a="settings"))],
@@ -57,14 +69,22 @@ def back_to_panel() -> list:
 
 @router.message(Command("admin"))
 @router.message(F.text == texts.BTN_ADMIN)
-async def cmd_admin(message: Message, session: AsyncSession) -> None:
-    text, kb = await panel_view(session)
+async def cmd_admin(message: Message, session: AsyncSession, ctx: AppContext) -> None:
+    text, kb = await panel_view(session, ctx)
     await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(AdmCB.filter(F.a == "home"))
-async def adm_home(call: CallbackQuery, session: AsyncSession) -> None:
-    await show(call, *await panel_view(session))
+async def adm_home(call: CallbackQuery, session: AsyncSession, ctx: AppContext) -> None:
+    await show(call, *await panel_view(session, ctx))
+
+
+@router.callback_query(AdmCB.filter(F.a == "ctbtoggle"))
+async def toggle_contributions(call: CallbackQuery, session: AsyncSession, ctx: AppContext) -> None:
+    is_open = await ctx.settings.toggle("contributions_open")
+    audit.info("admin %s set contributions_open=%s", call.from_user.id, is_open)
+    await call.answer("🟢 رفع المساهمات مفتوح للطلاب" if is_open else "🔴 أُوقف رفع المساهمات", show_alert=True)
+    await show(call, *await panel_view(session, ctx))
 
 
 @router.message(Command("set_admin_group"))

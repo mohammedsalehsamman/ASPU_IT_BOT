@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -69,8 +70,9 @@ class SyncReport:
         return bool(self.new_file_ids or self.updated or self.removed)
 
     def summary(self) -> str:
+        # الأخطاء فيها أسماء ملفات Drive ونصوص استثناءات: قد تحوي < أو & فتكسر تنسيق HTML
         if self.fatal:
-            return "❌ فشلت المزامنة:\n" + "\n".join(self.errors[:5])
+            return "❌ فشلت المزامنة:\n" + "\n".join(html.escape(e) for e in self.errors[:5])
         took = (self.finished - self.started).total_seconds() if self.finished else 0
         lines = [
             "🔄 <b>تقرير المزامنة</b>",
@@ -86,7 +88,7 @@ class SyncReport:
             lines.append("ℹ️ أول مزامنة: لم تُرسل إشعارات للطلاب.")
         if self.errors:
             lines.append(f"⚠️ أخطاء ({len(self.errors)}):")
-            lines.extend(f"• {e}" for e in self.errors[:5])
+            lines.extend(f"• {html.escape(e)}" for e in self.errors[:5])
         return "\n".join(lines)
 
 

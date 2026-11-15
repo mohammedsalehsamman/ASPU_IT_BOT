@@ -9,11 +9,12 @@ from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, SendDocument, TelegramMethod
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, GetFile, SendDocument, TelegramMethod
 from aiogram.types import (
     CallbackQuery,
     Chat,
     Document,
+    File as TgFile,
     Message,
     MessageEntity,
     MessageId,
@@ -33,6 +34,30 @@ from bot.services.settings import AppSettings
 
 _ids = itertools.count(1)
 PDF = "application/pdf"
+
+
+def make_pdf(js: str | None = None, links: tuple[str, ...] = (), attachment: bool = False) -> bytes:
+    """ملف PDF حقيقي صغير للاختبارات، مع إمكانية إضافة JavaScript أو روابط أو ملف مضمّن."""
+    import io
+
+    from pypdf import PdfWriter
+    from pypdf.annotations import Link
+
+    w = PdfWriter()
+    w.add_blank_page(200, 200)
+    for i, url in enumerate(links):
+        w.add_annotation(0, Link(rect=(10 + 40 * i, 10, 40 + 40 * i, 40), url=url))
+    if js:
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            w.add_js(js)
+    if attachment:
+        w.add_attachment("payload.exe", b"MZ")
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
 
 
 def folder(i: str, name: str) -> DriveItem:
@@ -86,6 +111,7 @@ class FakeSession(BaseSession):
         self.latency = latency  # محاكاة زمن الشبكة لتيليغرام
         self.record = record
         self.count = 0
+        self.file_contents: dict[str, bytes] = {}
 
     async def make_request(self, bot, method, timeout=None):
         self.count += 1
@@ -93,6 +119,8 @@ class FakeSession(BaseSession):
             self.calls.append(method)
         if self.latency:
             await asyncio.sleep(self.latency)
+        if isinstance(method, GetFile):
+            return TgFile(file_id=method.file_id, file_unique_id="u", file_path=f"documents/{method.file_id}")
         chat = Chat(id=getattr(method, "chat_id", 1) or 1, type="private")
         msg_kwargs = dict(message_id=next(_ids), date=datetime.now(), chat=chat)
         if isinstance(method, SendDocument):
@@ -106,8 +134,10 @@ class FakeSession(BaseSession):
     async def close(self):
         pass
 
-    async def stream_content(self, *a, **k):  # pragma: no cover
-        yield b""
+    async def stream_content(self, url, *a, **k):
+        """محتوى الملفات المرفوعة (bot.download): PDF سليم افتراضياً، أو ما يُحدد في file_contents."""
+        file_id = url.rsplit("/", 1)[-1]
+        yield self.file_contents.get(file_id) or make_pdf()
 
     def texts_to(self, chat_id: int) -> list[str]:
         out = []
@@ -152,6 +182,23 @@ def message_update(uid: int, text: str | None = None, username: str | None = "de
     )
 
 
+def document_update(uid: int, file_name: str, file_id: str = "doc", size: int = 100) -> Update:
+    n = next(_ids)
+    return Update(
+        update_id=n,
+        message=Message(
+            message_id=n,
+            date=datetime.now(),
+            chat=Chat(id=uid, type="private"),
+            from_user=tg_user(uid),
+            document=Document(
+                file_id=file_id, file_unique_id=f"u{n}", file_name=file_name, file_size=size,
+                mime_type="application/pdf" if file_name.endswith(".pdf") else None,
+            ),
+        ),
+    )
+
+
 def callback_update(uid: int, data, text: str = "screen", username: str | None = "default") -> Update:
     n = next(_ids)
     return Update(
@@ -168,11 +215,13 @@ def callback_update(uid: int, data, text: str = "screen", username: str | None =
 
 def _detach_routers() -> None:
     """كل Dispatcher جديد يحتاج routers غير مرتبطة بسابق."""
-    from bot.handlers import browse, fallback, inline, my_subjects, registration, user_extra
+    from bot.handlers import browse, contributions, exams, fallback, inline, my_subjects, registration, user_extra
     from bot.handlers.admin import broadcast, panel, requests, settings, students, subjects
+    from bot.handlers.admin import contributions as admin_contributions
+    from bot.handlers.admin import exams as admin_exams
 
-    for mod in (browse, fallback, inline, my_subjects, registration, user_extra,
-                broadcast, panel, requests, settings, students, subjects):
+    for mod in (browse, contributions, exams, fallback, inline, my_subjects, registration, user_extra,
+                broadcast, panel, requests, settings, students, subjects, admin_contributions, admin_exams):
         mod.router._parent_router = None
 
 

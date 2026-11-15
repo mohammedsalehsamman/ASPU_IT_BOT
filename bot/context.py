@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_REAPPLY_COOLDOWN = 30  # دقيقة
+DEFAULT_EXAM_REMINDER_HOUR = 20  # مساء اليوم السابق للامتحان
 
 
 @dataclass
@@ -69,6 +70,11 @@ class AppContext:
     def weekly_report_hour(self) -> int:
         value = self.settings.get_int("weekly_report_hour")
         return self.config.weekly_report_hour if value is None else value
+
+    @property
+    def exam_reminder_hour(self) -> int:
+        value = self.settings.get_int("exam_reminder_hour")
+        return DEFAULT_EXAM_REMINDER_HOUR if value is None else value
 
     @property
     def reapply_cooldown_minutes(self) -> int:

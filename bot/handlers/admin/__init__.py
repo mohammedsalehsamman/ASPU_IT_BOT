@@ -1,7 +1,16 @@
 from aiogram import Router
 
 from bot.filters import IsAdmin
-from bot.handlers.admin import broadcast, panel, requests, settings, students, subjects
+from bot.handlers.admin import (
+    broadcast,
+    contributions,
+    exams,
+    panel,
+    requests,
+    settings,
+    students,
+    subjects,
+)
 
 
 def build_admin_router() -> Router:
@@ -10,6 +19,8 @@ def build_admin_router() -> Router:
     router.callback_query.filter(IsAdmin())
     router.include_routers(
         requests.router,
+        contributions.router,
+        exams.router,
         students.router,
         subjects.router,
         broadcast.router,

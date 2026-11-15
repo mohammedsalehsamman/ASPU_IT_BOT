@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import CallbackQuery, InlineQuery, Message, TelegramObject
 
 from bot import texts
 
@@ -95,6 +95,10 @@ class ThrottleMiddleware(BaseMiddleware):
             history.clear()
             await self._on_mute(uid, data)
             return None
+
+        # البحث المضمّن يرسل استعلاماً مع كل حرف: يُحسب في حد الإغراق فقط، لا في الفاصل الزمني
+        if isinstance(event, InlineQuery):
+            return await handler(event, data)
 
         if isinstance(event, Message):
             content = event.text or event.caption or ""

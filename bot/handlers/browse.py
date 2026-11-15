@@ -45,9 +45,15 @@ async def nav_year(call: CallbackQuery, callback_data: YearCB, session: AsyncSes
 
 
 @router.callback_query(SubjCB.filter())
-async def nav_subject(call: CallbackQuery, callback_data: SubjCB, session: AsyncSession, is_admin: bool) -> None:
+async def nav_subject(
+    call: CallbackQuery, callback_data: SubjCB, session: AsyncSession, is_admin: bool, ctx: AppContext
+) -> None:
     await show(
-        call, *await views.subject_view(session, callback_data.id, user_id=call.from_user.id, is_admin=is_admin)
+        call,
+        *await views.subject_view(
+            session, callback_data.id, user_id=call.from_user.id, is_admin=is_admin,
+            can_contribute=ctx.settings.get_bool("contributions_open"),
+        ),
     )
 
 

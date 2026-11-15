@@ -99,7 +99,10 @@ async def _handle_deep_link(
             bot, message.chat.id, int(raw_id), user_id=message.from_user.id, is_admin=is_admin
         )
     elif kind == "s":
-        text, kb = await views.subject_view(session, int(raw_id), user_id=message.from_user.id, is_admin=is_admin)
+        text, kb = await views.subject_view(
+            session, int(raw_id), user_id=message.from_user.id, is_admin=is_admin,
+            can_contribute=ctx.settings.get_bool("contributions_open"),
+        )
         await message.answer(text, reply_markup=kb)
 
 
@@ -122,6 +125,8 @@ async def cmd_help(message: Message) -> None:
         f"{texts.BTN_SEARCH}: اكتب أي كلمة للبحث مباشرة\n"
         f"{texts.BTN_LATEST}: آخر الملفات المضافة\n"
         f"{texts.BTN_FAVS}: ملفاتك المحفوظة\n"
+        f"{texts.BTN_EXAMS}: مواعيد امتحانات موادك (ويصلك تذكير قبلها بيوم)\n"
+        "📤 ساهم بملف: من صفحة أي مادة، ارفع ملخصاً أو حلاً ليستفيد منه زملاؤك\n"
         f"{texts.BTN_SUPPORT}: راسل الإدارة\n\n"
         "/start القائمة الرئيسية • /cancel إلغاء العملية الحالية"
     )

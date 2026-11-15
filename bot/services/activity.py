@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot.db.base import utcnow
-from bot.db.models import DownloadLog, File, User
+from bot.db.models import Contribution, DownloadLog, File, User
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,10 @@ class ActivityBuffer:
         self._downloads.append((user_id or 0, file_id, now))
         if user_id:
             self._recent.setdefault(user_id, deque()).append(now)
+
+    def record_contribution_download(self, user_id: int | None, contribution_id: int) -> None:
+        """مساهمات الطلاب تُسجَّل في نفس سجل التحميل برقم سالب (انظر DownloadLog)."""
+        self.record_download(user_id, -contribution_id)
 
     def touch(self, user_id: int) -> None:
         self._touched[user_id] = utcnow()
@@ -79,9 +83,15 @@ class ActivityBuffer:
                             [DownloadLog(user_id=u, file_id=f, ts=ts) for u, f, ts in downloads if u]
                         )
                         for file_id, n in Counter(f for _, f, _ in downloads).items():
-                            await s.execute(
-                                update(File).where(File.id == file_id).values(downloads=File.downloads + n)
-                            )
+                            if file_id > 0:
+                                stmt = update(File).where(File.id == file_id).values(downloads=File.downloads + n)
+                            else:
+                                stmt = (
+                                    update(Contribution)
+                                    .where(Contribution.id == -file_id)
+                                    .values(downloads=Contribution.downloads + n)
+                                )
+                            await s.execute(stmt)
                     for uid, ts in touched.items():
                         await s.execute(update(User).where(User.tg_id == uid).values(last_active=ts))
                     await s.commit()

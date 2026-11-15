@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 from dataclasses import dataclass, field
 
 from sqlalchemy import delete, func, select
@@ -11,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import RosterStudent
 from bot.utils.arabic import normalize, to_ascii_digits
+from bot.utils.csvio import read_table
 
 MAX_ROWS = 50_000
 
@@ -22,15 +21,6 @@ class RosterParse:
     duplicates: int = 0
 
 
-def _decode(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "cp1256"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
-
-
 def _clean_id(value: str) -> str:
     return to_ascii_digits(value.strip()).replace(" ", "")
 
@@ -39,19 +29,10 @@ def _valid_id(value: str) -> bool:
     return value.isdigit() and 3 <= len(value) <= 15
 
 
-def _detect_dialect(text: str) -> type[csv.Dialect] | csv.Dialect:
-    try:
-        return csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
-    except csv.Error:
-        return csv.excel
-
-
 def parse_roster(data: bytes) -> RosterParse:
     """يقرأ CSV فيه عمود للرقم الجامعي وعمود للاسم (بأي ترتيب، مع أو بدون سطر عناوين)."""
     result = RosterParse()
-    text = _decode(data)
-    table = [row for row in csv.reader(io.StringIO(text), _detect_dialect(text))]
-    table = [[cell.strip() for cell in row] for row in table if any(cell.strip() for cell in row)]
+    table = read_table(data)
     if not table:
         result.errors.append("الملف فارغ.")
         return result

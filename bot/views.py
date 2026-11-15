@@ -11,11 +11,13 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AllCB, FileCB, FoldCB, MyCB, NavCB, PageCB, SecCB, SubjCB, YearCB
+from bot.callbacks import AllCB, CtbCB, FileCB, FoldCB, MyCB, NavCB, PageCB, SecCB, SubjCB, YearCB
 from bot.db.models import (
+    APPROVED,
     VISIBLE_FILE,
     VISIBLE_FOLDER,
     VISIBLE_SUBJECT,
+    Contribution,
     Favorite,
     File,
     Folder,
@@ -111,8 +113,18 @@ async def is_my_subject(s: AsyncSession, user_id: int, subject_id: int) -> bool:
     return await s.get(UserSubject, (user_id, subject_id)) is not None
 
 
+async def approved_contributions_count(s: AsyncSession, subject_id: int) -> int:
+    return await s.scalar(
+        select(func.count()).where(Contribution.subject_id == subject_id, Contribution.status == APPROVED)
+    ) or 0
+
+
 async def subject_view(
-    s: AsyncSession, subject_id: int, user_id: int | None = None, is_admin: bool = False
+    s: AsyncSession,
+    subject_id: int,
+    user_id: int | None = None,
+    is_admin: bool = False,
+    can_contribute: bool = False,
 ) -> View:
     subj = await subject_accessible(s, subject_id, is_admin)
     if subj is None:
@@ -124,6 +136,13 @@ async def subject_view(
         if counts.get(sec)
     ]
     rows = chunk(buttons[:3], 3) + chunk(buttons[3:], 2)
+    contributions = await approved_contributions_count(s, subject_id)
+    contrib_row = []
+    if contributions:
+        contrib_row.append(btn(f"👥 مساهمات الطلاب ({contributions})", CtbCB(a="list", sid=subject_id)))
+    if can_contribute and user_id:
+        contrib_row.append(btn("📤 ساهم بملف", CtbCB(a="new", sid=subject_id)))
+    rows.append(contrib_row)
     if user_id:
         mine = await is_my_subject(s, user_id, subject_id)
         rows.append([btn("📌 إزالة من موادي" if mine else "📌 أضف لموادي", MyCB(a="ts", id=subject_id))])
@@ -135,7 +154,7 @@ async def subject_view(
     if subj.is_elective:
         lines.append("✳️ مادة اختيارية")
     lines.append("")
-    lines.append("اختر القسم 👇" if buttons else "📭 لا يوجد محتوى في هذه المادة بعد.")
+    lines.append("اختر القسم 👇" if buttons or contributions else "📭 لا يوجد محتوى في هذه المادة بعد.")
     return "\n".join(lines), markup(rows)
 
 
@@ -367,8 +386,12 @@ async def latest_view(s: AsyncSession, page: int = 0, limit: int = 60) -> View:
     return "🆕 <b>آخر الإضافات</b>", markup(rows)
 
 
+MAX_SEARCH_TERMS = 6
+
+
 def _like_terms(column, query: str):
-    terms = [t for t in normalize(query).split() if t]
+    # حد لعدد الكلمات: كل كلمة = شرط LIKE على كامل الجدول
+    terms = [t for t in normalize(query[:100]).split() if t][:MAX_SEARCH_TERMS]
     escaped = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in terms]
     return [column.like(f"%{t}%", escape="\\") for t in escaped]
 
@@ -410,6 +433,17 @@ async def search_view(s: AsyncSession, query: str) -> View:
 
 async def my_subject_ids(s: AsyncSession, user_id: int) -> set[int]:
     return set((await s.scalars(select(UserSubject.subject_id).where(UserSubject.user_id == user_id))).all())
+
+
+async def relevant_subject_ids(s: AsyncSession, user_id: int, year: int | None) -> set[int]:
+    """مواد الطالب لأغراض الإشعارات: «موادي» إن اختارها، وإلا كل مواد سنته."""
+    return await my_subject_ids(s, user_id) or await year_subject_ids(s, year)
+
+
+async def year_subject_ids(s: AsyncSession, year: int | None) -> set[int]:
+    if not year:
+        return set()
+    return set((await s.scalars(select(Subject.id).where(Subject.year == year, VISIBLE_SUBJECT))).all())
 
 
 async def my_subjects_view(s: AsyncSession, user_id: int) -> View:

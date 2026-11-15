@@ -116,6 +116,8 @@ class DownloadLog(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger)
+    # موجب = File.id (محاضرة من Drive)، سالب = -Contribution.id (مساهمة طالب).
+    # الاثنان يُحسبان معاً في الحد اليومي، والربط مع File.id يتجاهل السالب تلقائياً.
     file_id: Mapped[int] = mapped_column(Integer, index=True)
     ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
@@ -147,6 +149,44 @@ class RosterStudent(Base):
 
     university_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     full_name: Mapped[str] = mapped_column(String(128), default="")
+
+
+class Contribution(Base):
+    """ملف رفعه طالب (ملخص، حل…) ويظهر للطلاب بعد موافقة الإدارة."""
+
+    __tablename__ = "contributions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.tg_id", ondelete="CASCADE"), index=True
+    )
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    file_name: Mapped[str] = mapped_column(String(256), default="")
+    tg_file_id: Mapped[str] = mapped_column(String(256))
+    mime: Mapped[str] = mapped_column(String(128), default="")
+    size: Mapped[int | None] = mapped_column(BigInteger)
+    show_name: Mapped[bool] = mapped_column(default=True)
+    status: Mapped[str] = mapped_column(String(16), default=PENDING, index=True)
+    reject_reason: Mapped[str | None] = mapped_column(String(256))
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    downloads: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Exam(Base):
+    """موعد امتحان مادة. starts_at بالتوقيت المحلي (TIMEZONE) بدون منطقة زمنية."""
+
+    __tablename__ = "exams"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    place: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(200), default="")
+    reminded: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SupportLink(Base):

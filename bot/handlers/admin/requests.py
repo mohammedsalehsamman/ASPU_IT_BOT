@@ -7,7 +7,6 @@ import html
 import logging
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ForceReply, Message
 from sqlalchemy import select
@@ -18,7 +17,7 @@ from bot.callbacks import AdmCB, ReqCB
 from bot.context import AppContext
 from bot.db.models import PENDING, User
 from bot.handlers.admin.states import AdminStates
-from bot.handlers.common import show
+from bot.handlers.common import edit_review_message, show
 from bot.keyboards import btn, markup
 from bot.services.approval import approve_user, reject_user
 from bot.services.notify import request_keyboard, send_request
@@ -26,17 +25,6 @@ from bot.services.notify import request_keyboard, send_request
 log = logging.getLogger("audit")
 
 router = Router(name="admin_requests")
-
-
-async def _edit_caption(bot: Bot, chat_id: int, message_id: int, base_html: str, note: str, is_photo: bool) -> None:
-    text = f"{base_html}\n\n{note}"
-    try:
-        if is_photo:
-            await bot.edit_message_caption(chat_id=chat_id, message_id=message_id, caption=text, reply_markup=None)
-        else:
-            await bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=None)
-    except TelegramBadRequest:
-        pass
 
 
 def _already_done(user: User | None) -> str:
@@ -56,7 +44,7 @@ async def req_approve(
     await approve_user(bot, user, call.from_user.id, ctx)
     await session.commit()
     await call.answer("✅ تم القبول")
-    await _edit_caption(
+    await edit_review_message(
         bot,
         call.message.chat.id,
         call.message.message_id,
@@ -98,7 +86,7 @@ async def req_reject(call: CallbackQuery, callback_data: ReqCB, session: AsyncSe
     await reject_user(bot, user, reason, call.from_user.id)
     await session.commit()
     await call.answer("❌ تم الرفض")
-    await _edit_caption(
+    await edit_review_message(
         bot,
         call.message.chat.id,
         call.message.message_id,
@@ -140,7 +128,7 @@ async def req_reject_custom_text(message: Message, state: FSMContext, session: A
     reason = message.text.strip()[:250]
     await reject_user(bot, user, reason, message.from_user.id)
     await session.commit()
-    await _edit_caption(
+    await edit_review_message(
         bot,
         data["chat_id"],
         data["message_id"],
