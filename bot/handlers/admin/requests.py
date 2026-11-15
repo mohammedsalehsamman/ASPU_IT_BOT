@@ -14,13 +14,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AdmCB, MyCB, ReqCB
+from bot.callbacks import AdmCB, ReqCB
 from bot.context import AppContext
-from bot.db.models import APPROVED, PENDING, REJECTED, User
+from bot.db.models import PENDING, User
 from bot.handlers.admin.states import AdminStates
 from bot.handlers.common import show
-from bot.keyboards import btn, main_menu, markup
-from bot.services.notify import request_keyboard, safe_send, send_request
+from bot.keyboards import btn, markup
+from bot.services.approval import approve_user, reject_user
+from bot.services.notify import request_keyboard, send_request
 
 log = logging.getLogger("audit")
 
@@ -36,33 +37,6 @@ async def _edit_caption(bot: Bot, chat_id: int, message_id: int, base_html: str,
             await bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=None)
     except TelegramBadRequest:
         pass
-
-
-async def approve_user(bot: Bot, user: User, admin_id: int, ctx: AppContext) -> None:
-    user.status = APPROVED
-    user.approved_by = admin_id
-    user.reject_reason = None
-    log.info("admin %s approved %s (%s)", admin_id, user.tg_id, user.university_id)
-    if await safe_send(
-        bot,
-        user.tg_id,
-        texts.approved_message(html.escape(user.full_name.split()[0] if user.full_name else "")),
-        reply_markup=main_menu(ctx.is_admin(user.tg_id, user)),
-    ):
-        await safe_send(
-            bot,
-            user.tg_id,
-            "📌 <b>خطوة أخيرة (اختيارية):</b> اختر المواد المسجل بها هذا الفصل، "
-            "لتظهر لك مباشرة وتصلك إشعاراتها فقط.",
-            reply_markup=markup([[btn("📌 اختر موادك", MyCB(a="edit"))]]),
-        )
-
-
-async def reject_user(bot: Bot, user: User, reason: str | None, admin_id: int = 0) -> None:
-    log.info("admin %s rejected %s (%s): %s", admin_id, user.tg_id, user.university_id, reason)
-    user.status = REJECTED
-    user.reject_reason = reason
-    await safe_send(bot, user.tg_id, texts.rejected_message(html.escape(reason) if reason else None))
 
 
 def _already_done(user: User | None) -> str:

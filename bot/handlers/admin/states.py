@@ -10,3 +10,5 @@ class AdminStates(StatesGroup):
     add_admin = State()
     storage_channel = State()
     daily_limit = State()
+    roster_upload = State()
+    number_input = State()

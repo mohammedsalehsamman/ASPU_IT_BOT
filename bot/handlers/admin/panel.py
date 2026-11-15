@@ -95,7 +95,7 @@ def _drive_view(ctx: AppContext):
     text = (
         "🔄 <b>Google Drive</b>\n\n"
         f"🕒 آخر مزامنة: {last}\n"
-        f"⏱ مزامنة تلقائية كل {ctx.config.sync_interval_hours} ساعات\n"
+        f"⏱ مزامنة تلقائية كل {ctx.sync_interval_hours} ساعة\n"
         f"{running}{cached_note}\n\n"
         f"{ctx.settings.get('last_sync_report')}"
     )

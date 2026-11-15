@@ -1,0 +1,52 @@
+"""جدولة المهام الدورية بقيم قابلة للتعديل من لوحة الإدارة."""
+
+from __future__ import annotations
+
+import logging
+
+from aiogram import Bot
+from apscheduler.schedulers.base import BaseScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from bot.context import AppContext
+from bot.services.jobs import run_sync, send_backup
+from bot.services.reports import send_weekly_report
+
+log = logging.getLogger(__name__)
+
+WEEKDAYS = ("sat", "sun", "mon", "tue", "wed", "thu", "fri")
+
+
+def _triggers(ctx: AppContext) -> dict:
+    tz = ctx.config.timezone
+    return {
+        "sync": IntervalTrigger(hours=ctx.sync_interval_hours, timezone=tz),
+        "backup": CronTrigger(hour=ctx.backup_hour, minute=0, timezone=tz),
+        "weekly": CronTrigger(
+            day_of_week=ctx.weekly_report_day, hour=ctx.weekly_report_hour, minute=0, timezone=tz
+        ),
+    }
+
+
+def add_jobs(scheduler: BaseScheduler, bot: Bot, ctx: AppContext) -> None:
+    funcs = {"sync": run_sync, "backup": send_backup, "weekly": send_weekly_report}
+    for job_id, trigger in _triggers(ctx).items():
+        scheduler.add_job(
+            funcs[job_id], trigger, args=[bot, ctx], id=job_id, max_instances=1, coalesce=True,
+            replace_existing=True,
+        )
+    ctx.scheduler = scheduler
+
+
+def apply_schedule(ctx: AppContext) -> None:
+    """إعادة ضبط مواعيد المهام فوراً بعد تغييرها من الإعدادات."""
+    if ctx.scheduler is None:
+        return
+    for job_id, trigger in _triggers(ctx).items():
+        if ctx.scheduler.get_job(job_id) is not None:
+            ctx.scheduler.reschedule_job(job_id, trigger=trigger)
+    log.info(
+        "schedule updated: sync every %sh, backup at %s, weekly %s %s",
+        ctx.sync_interval_hours, ctx.backup_hour, ctx.weekly_report_day, ctx.weekly_report_hour,
+    )

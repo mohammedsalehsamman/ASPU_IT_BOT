@@ -16,6 +16,15 @@ DEFAULTS: dict[str, str] = {
     "storage_channel_id": "",
     "last_sync_report": "لم تتم أي مزامنة بعد.",
     "last_sync_at": "",
+    # التحقق بقائمة الطلاب: الطالب الموجود بالقائمة يُقبل تلقائياً
+    "roster_mode": "0",
+    "roster_updated_at": "",
+    # المواعيد: الفارغ = القيمة من .env
+    "sync_interval_hours": "",
+    "backup_hour": "",
+    "weekly_report_day": "",
+    "weekly_report_hour": "",
+    "reapply_cooldown_min": "",
 }
 
 

@@ -140,6 +140,15 @@ class Setting(Base):
     value: Mapped[str] = mapped_column(Text, default="")
 
 
+class RosterStudent(Base):
+    """قائمة الطلاب الرسمية (من ملف CSV) للقبول التلقائي."""
+
+    __tablename__ = "roster"
+
+    university_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(128), default="")
+
+
 class SupportLink(Base):
     """يربط رسالة وصلت للأدمن بالطالب الذي أرسلها، ليصل رد الأدمن إليه."""
 

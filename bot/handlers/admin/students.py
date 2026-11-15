@@ -197,7 +197,7 @@ async def student_ban(call: CallbackQuery, callback_data: StuCB, session: AsyncS
 
 @router.callback_query(StuCB.filter(F.a == "approve"))
 async def student_approve(call: CallbackQuery, callback_data: StuCB, session: AsyncSession, bot: Bot, ctx) -> None:
-    from bot.handlers.admin.requests import approve_user
+    from bot.services.approval import approve_user
 
     user = await session.get(User, callback_data.uid)
     if user is None:

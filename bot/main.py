@@ -32,9 +32,9 @@ from bot.middlewares.db import DbMiddleware
 from bot.middlewares.throttle import ThrottleMiddleware
 from bot.services.activity import ActivityBuffer
 from bot.services.delivery import Delivery
-from bot.services.jobs import run_sync, send_backup
+from bot.services.jobs import run_sync
 from bot.services.ratelimit import RetryAfterMiddleware
-from bot.services.reports import send_weekly_report
+from bot.services.schedule import add_jobs
 from bot.services.settings import AppSettings
 
 log = logging.getLogger("bot")
@@ -150,18 +150,7 @@ async def main() -> None:
     dp = build_dispatcher(ctx)
 
     scheduler = AsyncIOScheduler(timezone=cfg.timezone)
-    scheduler.add_job(
-        run_sync, "interval", hours=cfg.sync_interval_hours, args=[bot, ctx],
-        id="sync", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        send_backup, "cron", hour=cfg.backup_hour, minute=0, args=[bot, ctx],
-        id="backup", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        send_weekly_report, "cron", day_of_week=cfg.weekly_report_day, hour=cfg.weekly_report_hour,
-        args=[bot, ctx], id="weekly", max_instances=1, coalesce=True,
-    )
+    add_jobs(scheduler, bot, ctx)
     scheduler.start()
 
     await set_commands(bot, ctx)

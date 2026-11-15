@@ -21,17 +21,17 @@ from bot.context import AppContext
 from bot.db.base import utcnow
 from bot.db.models import APPROVED, BANNED, PENDING, REJECTED, User
 from bot.keyboards import btn, chunk, main_menu, markup
-from bot.services.notify import send_request
+from bot.services import roster
+from bot.services.approval import approve_user
+from bot.services.notify import send_request, send_to_admins
 from bot.utils.arabic import is_arabic_name, to_ascii_digits
+from bot.utils.tg import user_link
 
 log = logging.getLogger(__name__)
 
 router = Router(name="registration")
 router.message.filter(F.chat.type == ChatType.PRIVATE)
 router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
-
-REAPPLY_COOLDOWN = timedelta(minutes=30)
-
 
 class Reg(StatesGroup):
     name = State()
@@ -44,11 +44,11 @@ def _begin_kb():
     return markup([[btn("📝 تقديم طلب انتساب", RegCB(a="begin"))]])
 
 
-def _reapply_wait_minutes(user: User | None) -> int:
+def _reapply_wait_minutes(user: User | None, cooldown_minutes: int) -> int:
     """كم دقيقة باقية قبل أن يستطيع الطالب المرفوض إعادة التقديم."""
-    if user is None or user.status != REJECTED or user.requested_at is None:
+    if user is None or user.status != REJECTED or user.requested_at is None or cooldown_minutes <= 0:
         return 0
-    remaining = user.requested_at + REAPPLY_COOLDOWN - utcnow()
+    remaining = user.requested_at + timedelta(minutes=cooldown_minutes) - utcnow()
     return max(0, int(remaining.total_seconds() // 60) + 1) if remaining.total_seconds() > 0 else 0
 
 
@@ -138,7 +138,7 @@ async def reg_begin(call: CallbackQuery, state: FSMContext, db_user: User | None
     if not ctx.settings.get_bool("registration_open"):
         await call.answer(texts.REGISTRATION_CLOSED, show_alert=True)
         return
-    wait = _reapply_wait_minutes(db_user)
+    wait = _reapply_wait_minutes(db_user, ctx.reapply_cooldown_minutes)
     if wait:
         await call.answer(texts.REAPPLY_WAIT.format(minutes=wait), show_alert=True)
         return
@@ -242,8 +242,26 @@ async def reg_confirm(
     user.requested_at = utcnow()
     await session.commit()
     log.info("registration request from %s (%s)", user.tg_id, user.university_id)
-
     await call.message.edit_reply_markup(reply_markup=None)
+
+    # التحقق بقائمة الطلاب: الرقم موجود والاسم مطابق ← قبول فوري
+    if ctx.settings.get_bool("roster_mode") and await roster.matches(
+        session, user.university_id, user.full_name
+    ):
+        await approve_user(bot, user, None, ctx)
+        await session.commit()
+        await call.answer()
+        await send_to_admins(
+            bot,
+            ctx,
+            "✅ <b>قبول تلقائي (من قائمة الطلاب)</b>\n\n"
+            f"👤 {html.escape(user.full_name)}\n"
+            f"🎫 <code>{html.escape(user.university_id or '')}</code>\n"
+            f"🎓 {texts.year_label(user.year)}\n"
+            f"💬 {user_link(user.tg_id, user.full_name, user.username)}",
+        )
+        return
+
     await call.message.answer(
         "✅ <b>تم إرسال طلبك بنجاح!</b>\n\nستتم مراجعته من الإدارة وستصلك رسالة فور القبول ⏳"
     )

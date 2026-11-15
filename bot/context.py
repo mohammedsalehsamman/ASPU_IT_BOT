@@ -13,8 +13,13 @@ from bot.drive.sync import SyncService
 from bot.services.settings import AppSettings
 
 if TYPE_CHECKING:
+    from apscheduler.schedulers.base import BaseScheduler
+
     from bot.services.activity import ActivityBuffer
     from bot.services.delivery import Delivery
+
+
+DEFAULT_REAPPLY_COOLDOWN = 30  # دقيقة
 
 
 @dataclass
@@ -28,6 +33,7 @@ class AppContext:
     sync: SyncService
     delivery: Delivery = None  # type: ignore[assignment]
     activity: ActivityBuffer = None  # type: ignore[assignment]
+    scheduler: BaseScheduler | None = None
     bot_username: str = ""
     background_tasks: set = field(default_factory=set)
     # عدادات تتصفر مع كل تقرير أسبوعي: download_failed, muted, errors
@@ -43,6 +49,31 @@ class AppContext:
     @property
     def storage_channel_id(self) -> int | None:
         return self.settings.get_int("storage_channel_id") or self.config.storage_channel_id
+
+    # ----- المواعيد: من الإعدادات، وإلا من .env -----
+
+    @property
+    def sync_interval_hours(self) -> int:
+        return self.settings.get_int("sync_interval_hours") or self.config.sync_interval_hours
+
+    @property
+    def backup_hour(self) -> int:
+        value = self.settings.get_int("backup_hour")
+        return self.config.backup_hour if value is None else value
+
+    @property
+    def weekly_report_day(self) -> str:
+        return self.settings.get("weekly_report_day") or self.config.weekly_report_day
+
+    @property
+    def weekly_report_hour(self) -> int:
+        value = self.settings.get_int("weekly_report_hour")
+        return self.config.weekly_report_hour if value is None else value
+
+    @property
+    def reapply_cooldown_minutes(self) -> int:
+        value = self.settings.get_int("reapply_cooldown_min")
+        return DEFAULT_REAPPLY_COOLDOWN if value is None else value
 
     def spawn(self, coro) -> None:
         """تشغيل مهمة بالخلفية مع الاحتفاظ بمرجع لها."""
