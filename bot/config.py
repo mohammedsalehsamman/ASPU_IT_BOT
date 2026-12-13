@@ -24,6 +24,12 @@ class Config(BaseSettings):
     # اختياريان: يمكن ضبطهما أيضاً من داخل البوت
     admin_group_id: int | None = None
     storage_channel_id: int | None = None
+    dean_group_id: int | None = None
+
+    # حساب مساعد (Telethon) ينشئ مجموعات المواد. بدونه يعمل البوت بالربط اليدوي فقط
+    tg_api_id: int | None = None
+    tg_api_hash: str = ""
+    tg_userbot_session: str = ""
 
     database_path: str = "data/bot.db"
     subjects_map_path: str = "data/subjects_map.yaml"

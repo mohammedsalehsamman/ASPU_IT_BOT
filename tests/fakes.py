@@ -9,16 +9,28 @@ from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, GetFile, SendDocument, TelegramMethod
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    CopyMessage,
+    CreateChatInviteLink,
+    GetFile,
+    SendDocument,
+    TelegramMethod,
+)
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    ChatInviteLink,
     Document,
-    File as TgFile,
     Message,
     MessageEntity,
     MessageId,
     Update,
+)
+from aiogram.types import (
+    File as TgFile,
+)
+from aiogram.types import (
     User as TgUser,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -127,6 +139,11 @@ class FakeSession(BaseSession):
             return Message(**msg_kwargs, document=Document(file_id=f"tg-{next(_ids)}", file_unique_id="u"))
         if isinstance(method, CopyMessage):
             return MessageId(message_id=next(_ids))
+        if isinstance(method, CreateChatInviteLink):
+            return ChatInviteLink(
+                invite_link=f"https://t.me/+join{next(_ids)}", creator=tg_user(42, "test_bot"),
+                creates_join_request=bool(method.creates_join_request), is_primary=False, is_revoked=False,
+            )
         if method.__returning__ is Message:
             return Message(**msg_kwargs, text="ok")
         return True
@@ -215,14 +232,45 @@ def callback_update(uid: int, data, text: str = "screen", username: str | None =
 
 def _detach_routers() -> None:
     """كل Dispatcher جديد يحتاج routers غير مرتبطة بسابق."""
-    from bot.handlers import browse, contributions, exams, fallback, inline, my_subjects, registration, user_extra
-    from bot.handlers.admin import broadcast, panel, requests, settings, students, subjects
+    from bot.handlers import (
+        browse,
+        contributions,
+        coursework,
+        exams,
+        fallback,
+        groups,
+        inline,
+        my_subjects,
+        official,
+        registration,
+        user_extra,
+    )
+    from bot.handlers import (
+        staff as teaching_handlers,
+    )
+    from bot.handlers.admin import (
+        broadcast,
+        panel,
+        protection,
+        requests,
+        settings,
+        staff,
+        students,
+        subjects,
+    )
     from bot.handlers.admin import contributions as admin_contributions
     from bot.handlers.admin import exams as admin_exams
 
-    for mod in (browse, contributions, exams, fallback, inline, my_subjects, registration, user_extra,
-                broadcast, panel, requests, settings, students, subjects, admin_contributions, admin_exams):
+    for mod in (browse, contributions, exams, fallback, groups, inline, my_subjects, registration, user_extra,
+                teaching_handlers, official,
+                broadcast, panel, protection, requests, settings, staff, students, subjects, admin_contributions, admin_exams):
         mod.router._parent_router = None
+    groups.admin_router._parent_router = None
+    teaching_handlers.student_router._parent_router = None
+    official.student_router._parent_router = None
+    coursework.student_router._parent_router = None
+    coursework.teacher_router._parent_router = None
+    coursework.manager_router._parent_router = None
 
 
 @dataclass

@@ -11,13 +11,29 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AllCB, CtbCB, FileCB, FoldCB, MyCB, NavCB, PageCB, SecCB, SubjCB, YearCB
+from bot.callbacks import (
+    AllCB,
+    AsgCB,
+    CtbCB,
+    FileCB,
+    FoldCB,
+    MyCB,
+    NavCB,
+    PageCB,
+    SecCB,
+    SubjCB,
+    TchCB,
+    YearCB,
+)
 from bot.db.models import (
     APPROVED,
     VISIBLE_FILE,
     VISIBLE_FOLDER,
     VISIBLE_SUBJECT,
+    Assignment,
     Contribution,
+    CourseGroup,
+    CourseMaterial,
     Favorite,
     File,
     Folder,
@@ -25,7 +41,17 @@ from bot.db.models import (
     UserSubject,
 )
 from bot.drive.classify import natural_key
-from bot.keyboards import btn, chunk, file_icon, markup, noop, pagination_row, short
+from bot.keyboards import (
+    btn,
+    chunk,
+    file_icon,
+    markup,
+    noop,
+    pagination_row,
+    short,
+    url_btn,
+)
+from bot.services import teaching
 from bot.utils.arabic import normalize
 
 PAGE_SIZE = 12
@@ -119,6 +145,28 @@ async def approved_contributions_count(s: AsyncSession, subject_id: int) -> int:
     ) or 0
 
 
+def _contact_rows(staff_rows, user_id: int, subject_id: int) -> list:
+    """أزرار مراسلة الدكاترة حسب اختيار كل منهم: عبر البوت، مباشرة، أو الاثنان."""
+    rows = []
+    for st, prefs, username in staff_rows:
+        if st.role not in teaching.TEACHING_ROLES or st.tg_id == user_id:
+            continue
+        if prefs is not None and not prefs.accepting:
+            continue
+        mode = prefs.contact_mode if prefs is not None else "relay"
+        direct = mode in ("direct", "both") and username
+        relay = mode in ("relay", "both") or not direct
+        row = []
+        if relay:
+            row.append(btn(f"✉️ راسل {short(st.official_name, 22)}", TchCB(a="msg", id=st.tg_id, sid=subject_id)))
+        if direct:
+            row.append(url_btn(f"💬 {short(st.official_name, 22)}", f"https://t.me/{username}"))
+        rows.append(row)
+        if len(rows) >= 3:
+            break
+    return rows
+
+
 async def subject_view(
     s: AsyncSession,
     subject_id: int,
@@ -143,9 +191,25 @@ async def subject_view(
     if can_contribute and user_id:
         contrib_row.append(btn("📤 ساهم بملف", CtbCB(a="new", sid=subject_id)))
     rows.append(contrib_row)
+    staff_rows = await teaching.staff_for_subject(s, subject_id)
+    materials = await s.scalar(
+        select(func.count()).select_from(CourseMaterial).where(CourseMaterial.subject_id == subject_id)
+    )
+    if materials:
+        rows.append([btn(f"📢 من الدكتور ({materials})", TchCB(a="list", sid=subject_id))])
+    assignments = await s.scalar(
+        select(func.count()).select_from(Assignment).where(Assignment.subject_id == subject_id)
+    )
+    if assignments:
+        rows.append([btn(f"📝 الوظائف ({assignments})", AsgCB(a="list", sid=subject_id))])
     if user_id:
+        rows.extend(_contact_rows(staff_rows, user_id, subject_id))
         mine = await is_my_subject(s, user_id, subject_id)
         rows.append([btn("📌 إزالة من موادي" if mine else "📌 أضف لموادي", MyCB(a="ts", id=subject_id))])
+        if mine:
+            group = await s.get(CourseGroup, subject_id)
+            if group and group.invite_link and group.status == "active":
+                rows.append([url_btn("👥 انضم لمجموعة المادة", group.invite_link)])
     rows.append([btn(texts.BTN_BACK, YearCB(year=subj.year if subj.year in texts.YEAR_NAMES else 0)), *_years_button()])
     lines = [f"📚 <b>{html.escape(subj.title)}</b>"]
     if subj.code:
@@ -153,8 +217,10 @@ async def subject_view(
     lines.append(f"🎓 {texts.year_label(subj.year)} • {texts.semester_label(subj.semester)}")
     if subj.is_elective:
         lines.append("✳️ مادة اختيارية")
+    if staff_rows:
+        lines.append("👨‍🏫 " + "، ".join(f"{html.escape(st.official_name)} ✅" for st, _, _ in staff_rows))
     lines.append("")
-    lines.append("اختر القسم 👇" if buttons or contributions else "📭 لا يوجد محتوى في هذه المادة بعد.")
+    lines.append("اختر القسم 👇" if buttons or contributions or materials or assignments else "📭 لا يوجد محتوى في هذه المادة بعد.")
     return "\n".join(lines), markup(rows)
 
 

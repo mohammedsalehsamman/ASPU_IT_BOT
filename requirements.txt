@@ -8,3 +8,4 @@ PyYAML==6.0.3
 pypdf==6.21.4
 tzdata==2026.6
 uvloop==0.21.0; sys_platform != "win32"
+telethon==1.46.0

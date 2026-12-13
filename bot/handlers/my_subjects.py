@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import func, select
@@ -14,6 +14,7 @@ from bot.context import AppContext
 from bot.db.models import UserSubject
 from bot.filters import IsApproved
 from bot.handlers.common import show
+from bot.services import groups
 
 router = Router(name="my_subjects")
 router.message.filter(F.chat.type == ChatType.PRIVATE, IsApproved())
@@ -22,14 +23,20 @@ router.callback_query.filter(IsApproved())
 MAX_MY_SUBJECTS = 40
 
 
-async def _toggle(session: AsyncSession, user_id: int, subject_id: int, is_admin: bool) -> str | None:
-    """يضيف المادة أو يزيلها. يعيد نص التنبيه، أو None إذا المادة غير متاحة."""
+async def _toggle(
+    session: AsyncSession, user_id: int, subject_id: int, is_admin: bool, bot: Bot, ctx: AppContext
+) -> str | None:
+    """يضيف المادة أو يزيلها. يعيد نص التنبيه، أو None إذا المادة غير متاحة.
+
+    الإزالة تطرد الطالب من غروب المادة، والإضافة تُنشئ الغروب الناقص عند تفعيل الإنشاء التلقائي."""
     if await views.subject_accessible(session, subject_id, is_admin) is None:
         return None
     row = await session.get(UserSubject, (user_id, subject_id))
     if row:
         await session.delete(row)
-        note = "🗑 أُزيلت من موادي"
+        await session.commit()
+        kicked = await groups.on_unsubscribe(bot, ctx, session, user_id, subject_id)
+        note = "🗑 أُزيلت من موادي" + (" • وخرجت من مجموعتها" if kicked else "")
     else:
         count = await session.scalar(
             select(func.count()).select_from(UserSubject).where(UserSubject.user_id == user_id)
@@ -37,8 +44,9 @@ async def _toggle(session: AsyncSession, user_id: int, subject_id: int, is_admin
         if (count or 0) >= MAX_MY_SUBJECTS:
             return f"⚠️ الحد الأقصى {MAX_MY_SUBJECTS} مادة."
         session.add(UserSubject(user_id=user_id, subject_id=subject_id))
+        await session.commit()
+        await groups.on_subscribe(bot, ctx, session, subject_id)
         note = "📌 أُضيفت لموادي"
-    await session.commit()
     return note
 
 
@@ -64,8 +72,10 @@ async def my_edit_year(call: CallbackQuery, callback_data: MyCB, session: AsyncS
 
 
 @router.callback_query(MyCB.filter(F.a == "t"))
-async def my_toggle_in_list(call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool) -> None:
-    note = await _toggle(session, call.from_user.id, callback_data.id, is_admin)
+async def my_toggle_in_list(
+    call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool, bot: Bot, ctx: AppContext
+) -> None:
+    note = await _toggle(session, call.from_user.id, callback_data.id, is_admin, bot, ctx)
     if note is None:
         await call.answer(texts.SUBJECT_UNAVAILABLE, show_alert=True)
         return
@@ -76,9 +86,9 @@ async def my_toggle_in_list(call: CallbackQuery, callback_data: MyCB, session: A
 
 @router.callback_query(MyCB.filter(F.a == "ts"))
 async def my_toggle_from_subject(
-    call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool, ctx: AppContext
+    call: CallbackQuery, callback_data: MyCB, session: AsyncSession, is_admin: bool, ctx: AppContext, bot: Bot
 ) -> None:
-    note = await _toggle(session, call.from_user.id, callback_data.id, is_admin)
+    note = await _toggle(session, call.from_user.id, callback_data.id, is_admin, bot, ctx)
     if note is None:
         await call.answer(texts.SUBJECT_UNAVAILABLE, show_alert=True)
         return

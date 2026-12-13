@@ -11,6 +11,7 @@ BTN_FAVS = "⭐ المفضلة"
 BTN_ACCOUNT = "👤 حسابي"
 BTN_SUPPORT = "📞 تواصل مع الإدارة"
 BTN_EXAMS = "📅 امتحاناتي"
+BTN_COMPLAINT = "📮 شكوى / مقترح"
 BTN_ADMIN = "🛠 لوحة الإدارة"
 
 BTN_BACK = "🔙 رجوع"

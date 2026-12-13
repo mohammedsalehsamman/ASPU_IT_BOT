@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from bot.services.activity import ActivityBuffer
     from bot.services.delivery import Delivery
+    from bot.services.groups import GroupCreator
 
 
 DEFAULT_REAPPLY_COOLDOWN = 30  # دقيقة
@@ -36,6 +37,9 @@ class AppContext:
     activity: ActivityBuffer = None  # type: ignore[assignment]
     scheduler: BaseScheduler | None = None
     bot_username: str = ""
+    # منشئ غروبات المواد (حساب Telethon). None = غير مفعّل
+    group_creator: GroupCreator | None = None
+    provisioning: bool = False
     background_tasks: set = field(default_factory=set)
     # عدادات تتصفر مع كل تقرير أسبوعي: download_failed, muted, errors
     stats: Counter = field(default_factory=Counter)
@@ -46,6 +50,18 @@ class AppContext:
     @property
     def admin_group_id(self) -> int | None:
         return self.settings.get_int("admin_group_id") or self.config.admin_group_id
+
+    @property
+    def dean_group_id(self) -> int | None:
+        return self.settings.get_int("dean_group_id") or self.config.dean_group_id
+
+    @property
+    def announce_channel_id(self) -> int | None:
+        return self.settings.get_int("announce_channel_id")
+
+    @property
+    def faculty_name(self) -> str:
+        return self.settings.get("faculty_name") or "كلية الهندسة المعلوماتية"
 
     @property
     def storage_channel_id(self) -> int | None:

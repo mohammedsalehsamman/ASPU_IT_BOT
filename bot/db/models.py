@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, and_
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    and_,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from bot.db.base import Base, utcnow
@@ -197,6 +206,258 @@ class SupportLink(Base):
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     user_id: Mapped[int] = mapped_column(BigInteger)
+
+
+# الأدوار الرسمية للكادر
+ROLE_DEAN = "dean"
+ROLE_HEAD = "head"
+ROLE_DOCTOR = "doctor"
+ROLE_ASSISTANT = "assistant"
+ROLE_REP = "rep"
+STAFF_ROLES = (ROLE_DEAN, ROLE_HEAD, ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP)
+
+# حالة غروب المادة
+GROUP_CREATING = "creating"
+GROUP_ACTIVE = "active"
+GROUP_ARCHIVED = "archived"
+
+
+class Staff(Base):
+    """كادر معتمد رسمياً (عميد، رئيس قسم، دكتور، معيد، مندوب دفعة). يُضاف فقط برابط دعوة."""
+
+    __tablename__ = "staff"
+
+    tg_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.tg_id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    role: Mapped[str] = mapped_column(String(16), index=True)
+    official_name: Mapped[str] = mapped_column(String(128))
+    verified_by: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class StaffInvite(Base):
+    """رابط دعوة لمرة واحدة يحمل الدور والاسم الرسمي، وينتهي بعد مدة."""
+
+    __tablename__ = "staff_invites"
+
+    token: Mapped[str] = mapped_column(String(32), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+    official_name: Mapped[str] = mapped_column(String(128))
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_by: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class SubjectStaff(Base):
+    """ربط عضو الكادر بالمادة التي يدرّسها."""
+
+    __tablename__ = "subject_staff"
+
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True
+    )
+    staff_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("staff.tg_id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+
+class CourseGroup(Base):
+    """مجموعة تيليغرام خاصة بمادة، يديرها البوت."""
+
+    __tablename__ = "course_groups"
+
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    # رابط دعوة بخيار «طلب انضمام»: البوت يوافق تلقائياً على المشتركين بالمادة فقط
+    invite_link: Mapped[str | None] = mapped_column(String(256))
+    status: Mapped[str] = mapped_column(String(16), default=GROUP_ACTIVE)
+    created_via: Mapped[str] = mapped_column(String(16), default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class GroupMember(Base):
+    """من دخل غروب المادة عبر البوت أو عُرف من تحديثات العضوية."""
+
+    __tablename__ = "group_members"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False, index=True)
+    joined_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# طريقة تواصل الطالب مع الكادر
+CONTACT_RELAY = "relay"
+CONTACT_DIRECT = "direct"
+CONTACT_BOTH = "both"
+CONTACT_MODES = (CONTACT_RELAY, CONTACT_DIRECT, CONTACT_BOTH)
+
+
+class StaffPrefs(Base):
+    """إعدادات تواصل عضو الكادر. الغياب يعني الافتراضي: عبر البوت ومفتوح."""
+
+    __tablename__ = "staff_prefs"
+
+    staff_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("staff.tg_id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    contact_mode: Mapped[str] = mapped_column(String(8), default=CONTACT_RELAY)
+    accepting: Mapped[bool] = mapped_column(default=True)
+
+
+class CourseMaterial(Base):
+    """محتوى رفعه الدكتور أو المعيد من البوت مباشرة (يُحفظ على تيليغرام)."""
+
+    __tablename__ = "course_materials"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    uploader_id: Mapped[int] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(120))
+    file_name: Mapped[str] = mapped_column(String(256), default="")
+    tg_file_id: Mapped[str] = mapped_column(String(256))
+    mime: Mapped[str] = mapped_column(String(128), default="")
+    size: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    downloads: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RelayLink(Base):
+    """يربط رسالة وصلت لطرف (دكتور أو طالب) بالطرف الآخر ليصله الرد، في الاتجاهين."""
+
+    __tablename__ = "relay_links"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    # من يصله الرد إذا ردّ صاحب هذه المحادثة على الرسالة
+    reply_to_user: Mapped[int] = mapped_column(BigInteger)
+    subject_id: Mapped[int] = mapped_column(Integer)
+    # True: الرسالة وصلت لطالب (من دكتور) فرده يذهب للدكتور. False: وصلت لدكتور فرده يذهب للطالب
+    to_staff: Mapped[bool] = mapped_column(default=False)
+
+
+# نطاق الإعلان الرسمي
+SCOPE_FACULTY = "faculty"
+SCOPE_YEAR = "year"
+SCOPE_SUBJECT = "subject"
+ANN_PENDING = "pending"
+ANN_PUBLISHED = "published"
+ANN_REJECTED = "rejected"
+
+
+class Announcement(Base):
+    """إعلان رسمي: يُكتب ثم يعتمده العميد (أو رئيس القسم) قبل نشره للطلاب."""
+
+    __tablename__ = "announcements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope: Mapped[str] = mapped_column(String(8))
+    target: Mapped[int] = mapped_column(Integer, default=0)  # السنة أو رقم المادة
+    author_id: Mapped[int] = mapped_column(BigInteger)
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default=ANN_PENDING, index=True)
+    approved_by: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime)
+    sent_count: Mapped[int] = mapped_column(Integer, default=0)
+    review_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class Complaint(Base):
+    """شكوى أو مقترح من طالب. «مجهولة» تعني أن الاسم لا يُعرض للعمادة، لكن الرد يصل للطالب."""
+
+    __tablename__ = "complaints"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    anonymous: Mapped[bool] = mapped_column(default=False)
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="open", index=True)
+    reply: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    review_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    review_message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class Assignment(Base):
+    """وظيفة يضعها الدكتور لمادته. due_at بالتوقيت المحلي (TIMEZONE) بدون منطقة زمنية."""
+
+    __tablename__ = "assignments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    due_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    allow_late: Mapped[bool] = mapped_column(default=False)
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    reminded_24: Mapped[bool] = mapped_column(default=False)
+    reminded_2: Mapped[bool] = mapped_column(default=False)
+
+
+class Submission(Base):
+    """تسليم طالب لوظيفة. تسليم واحد لكل طالب، وإعادة التسليم تستبدله."""
+
+    __tablename__ = "submissions"
+
+    assignment_id: Mapped[int] = mapped_column(
+        ForeignKey("assignments.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.tg_id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    tg_file_id: Mapped[str] = mapped_column(String(256))
+    file_name: Mapped[str] = mapped_column(String(256), default="")
+    submitted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    late: Mapped[bool] = mapped_column(default=False)
+
+
+class Survey(Base):
+    """استبيان تقييم مقرر مجهول. الأسئلة ثابتة في الكود (survey.QUESTIONS)."""
+
+    __tablename__ = "surveys"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(8), default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SurveyVoter(Base):
+    """من شارك في الاستبيان (بصمة HMAC لمنع التكرار). لا رابط بينها وبين الإجابات."""
+
+    __tablename__ = "survey_voters"
+
+    survey_id: Mapped[int] = mapped_column(ForeignKey("surveys.id", ondelete="CASCADE"), primary_key=True)
+    voter_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class SurveyAnswer(Base):
+    __tablename__ = "survey_answers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    survey_id: Mapped[int] = mapped_column(ForeignKey("surveys.id", ondelete="CASCADE"), index=True)
+    question: Mapped[int] = mapped_column(Integer)  # فهرس السؤال، والأخير نص حر
+    rating: Mapped[int | None] = mapped_column(Integer)
+    text: Mapped[str | None] = mapped_column(Text)
+
+
+class GroupWarn(Base):
+    """تحذيرات عضو في غروب مادة. عند بلوغ الحد يُكتم ويصفّر العداد."""
+
+    __tablename__ = "group_warns"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 # شروط جاهزة للاستعلامات

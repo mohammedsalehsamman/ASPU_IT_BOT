@@ -14,6 +14,9 @@ DEFAULTS: dict[str, str] = {
     "daily_file_limit": "300",
     "admin_group_id": "",
     "storage_channel_id": "",
+    "dean_group_id": "",
+    "announce_channel_id": "",
+    "faculty_name": "",
     "last_sync_report": "لم تتم أي مزامنة بعد.",
     "last_sync_at": "",
     # التحقق بقائمة الطلاب: الطالب الموجود بالقائمة يُقبل تلقائياً
@@ -28,6 +31,12 @@ DEFAULTS: dict[str, str] = {
     "exam_reminder_hour": "",
     # مساهمات الطلاب
     "contributions_open": "1",
+    # حماية غروبات المواد
+    "group_anti_link": "1",
+    "group_anti_forward": "0",
+    "group_night_mode": "0",
+    "group_on_subscribe": "0",
+    "group_banned_words": "",
 }
 
 

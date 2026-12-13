@@ -6,8 +6,10 @@ from bot.handlers.admin import (
     contributions,
     exams,
     panel,
+    protection,
     requests,
     settings,
+    staff,
     students,
     subjects,
 )
@@ -25,6 +27,8 @@ def build_admin_router() -> Router:
         subjects.router,
         broadcast.router,
         settings.router,
+        staff.router,
+        protection.router,
         panel.router,  # الأخير: يحوي رد الدعم والأوامر العامة
     )
     return router

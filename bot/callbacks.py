@@ -121,3 +121,54 @@ class AExCB(CallbackData, prefix="ax"):
     a: str
     id: int = 0
     v: int = 0
+
+
+class StaffCB(CallbackData, prefix="sf"):
+    """إدارة الكادر. a: menu|new|role|card|yr|sj|tg|del|delyes|inv"""
+
+    a: str
+    id: int = 0  # رقم حساب الكادر
+    v: int = 0
+
+
+class GrpCB(CallbackData, prefix="gr"):
+    """غروبات المواد. a: menu|make|link|yr|sj|ok|unlink"""
+
+    a: str
+    id: int = 0  # رقم المادة
+    v: int = 0  # السنة
+    chat: int = 0  # رقم المجموعة (سالب)
+
+
+class TchCB(CallbackData, prefix="th"):
+    """كادر ومواده. طالب: list|get|msg. كادر: home|sj|up|ann|cx|mode|acc|cancel"""
+
+    a: str
+    id: int = 0  # رقم الملف أو رقم حساب الكادر حسب العملية
+    sid: int = 0  # رقم المادة
+    p: int = 0
+
+
+class OffCB(CallbackData, prefix="of"):
+    """الإعلانات الرسمية والشكاوى. a: sc|yr|sj|ok|no|cp"""
+
+    a: str
+    id: int = 0
+    v: int = 0
+
+
+class AsgCB(CallbackData, prefix="ag"):
+    """الوظائف. كادر: hw|late|tl|sub|files. طالب: list|view|up"""
+
+    a: str
+    id: int = 0
+    sid: int = 0
+    v: int = 0
+
+
+class SvCB(CallbackData, prefix="sv"):
+    """الاستبيانات. a: new|yr|sj|go|r|close|closeyes|list"""
+
+    a: str
+    id: int = 0
+    v: int = 0

@@ -16,7 +16,12 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, ErrorEvent
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    ErrorEvent,
+)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import func, select
 
@@ -29,16 +34,21 @@ from bot.drive.sync import SyncService
 from bot.handlers import (
     browse,
     contributions,
+    coursework,
     exams,
     fallback,
+    groups,
     inline,
     my_subjects,
+    official,
     registration,
+    staff,
     user_extra,
 )
 from bot.handlers.admin import build_admin_router
 from bot.middlewares.db import DbMiddleware
 from bot.middlewares.throttle import ThrottleMiddleware
+from bot.services import groups as group_service
 from bot.services.activity import ActivityBuffer
 from bot.services.delivery import Delivery
 from bot.services.jobs import run_sync
@@ -101,13 +111,22 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         dp.inline_query.outer_middleware(throttle)  # كل استعلام مضمّن = بحث في قاعدة البيانات
     dp.include_routers(
         build_admin_router(),
+        groups.router,
+        groups.admin_router,
+        official.router,
         registration.router,
         browse.router,
         my_subjects.router,
         contributions.router,
         exams.router,
+        coursework.manager_router,
+        coursework.student_router,
+        official.student_router,  # الزر نصي: قبل البحث النصي
+        staff.student_router,  # قبل user_extra: ردود المراسلة لا يلتقطها البحث النصي
         user_extra.router,
         inline.router,
+        staff.router,
+        coursework.teacher_router,  # متأخر: فلتر الكادر يستعلم قاعدة البيانات
         fallback.router,
     )
     register_error_handler(dp, ctx)
@@ -122,11 +141,52 @@ async def set_commands(bot: Bot, ctx: AppContext) -> None:
     ]
     await bot.set_my_commands(base, scope=BotCommandScopeDefault())
     admin_cmds = base + [BotCommand(command="admin", description="لوحة الإدارة")]
+    await set_staff_commands(bot, ctx)
     for admin_id in ctx.config.admins:
         try:
             await bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=admin_id))
         except (TelegramBadRequest, TelegramForbiddenError):
             log.info("admin %s has not started the bot yet", admin_id)
+
+
+async def start_userbot(cfg: Config):
+    """الحساب المساعد الذي ينشئ مجموعات المواد. اختياري: بدونه يبقى الربط يدوياً."""
+    if not (cfg.tg_api_id and cfg.tg_api_hash and cfg.tg_userbot_session):
+        log.info("userbot not configured: course groups must be linked manually")
+        return None
+    try:
+        from bot.userbot.client import TelethonGroupCreator
+
+        creator = TelethonGroupCreator(cfg.tg_api_id, cfg.tg_api_hash, cfg.tg_userbot_session)
+        await creator.start()
+        return creator
+    except Exception:
+        log.exception("userbot failed to start: course groups must be linked manually")
+        return None
+
+
+async def set_staff_commands(bot: Bot, ctx: AppContext) -> None:
+    """أمر /staff يظهر في قائمة أوامر الكادر المعتمد فقط."""
+    from sqlalchemy import select as _select
+
+    from bot.db.models import Staff
+
+    async with ctx.session_maker() as s:
+        staff_ids = (await s.scalars(_select(Staff.tg_id).where(Staff.role.in_(("doctor", "assistant"))))).all()
+    for staff_id in staff_ids:
+        await bot_staff_commands(bot, staff_id)
+
+
+async def bot_staff_commands(bot: Bot, chat_id: int) -> None:
+    cmds = [
+        BotCommand(command="start", description="القائمة الرئيسية"),
+        BotCommand(command="staff", description="لوحة الكادر"),
+        BotCommand(command="cancel", description="إلغاء العملية الحالية"),
+    ]
+    try:
+        await bot.set_my_commands(cmds, scope=BotCommandScopeChat(chat_id=chat_id))
+    except (TelegramBadRequest, TelegramForbiddenError):
+        log.info("staff %s has not started the bot yet", chat_id)
 
 
 async def main() -> None:
@@ -142,6 +202,8 @@ async def main() -> None:
     engine = make_engine(cfg.database_path)
     await init_db(engine)
     sm = make_session_maker(engine)
+    async with sm() as s:
+        await group_service.clear_stale_reservations(s)
 
     settings = AppSettings(sm)
     await settings.load()
@@ -158,6 +220,8 @@ async def main() -> None:
     me = await bot.get_me()
     ctx.bot_username = me.username or ""
     log.info("bot @%s starting", ctx.bot_username)
+    userbot = await start_userbot(cfg)
+    ctx.group_creator = userbot
 
     dp = build_dispatcher(ctx)
 
@@ -179,6 +243,8 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         scheduler.shutdown(wait=False)
+        if userbot is not None:
+            await userbot.stop()
         await ctx.activity.stop()  # كتابة آخر دفعة قبل الإغلاق
         await drive.close()
         await bot.session.close()

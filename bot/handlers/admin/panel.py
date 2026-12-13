@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,7 +58,7 @@ async def panel_view(session: AsyncSession, ctx: AppContext):
         [btn("👥 الطلاب", AdmCB(a="students")), btn("📚 المواد", AdmCB(a="subjects"))],
         [btn("🔄 Google Drive", AdmCB(a="drive")), btn("📢 إذاعة", AdmCB(a="broadcast"))],
         [btn("📊 إحصائيات", AdmCB(a="stats")), btn("⚙️ الإعدادات", AdmCB(a="settings"))],
-        [btn("💾 نسخة احتياطية", AdmCB(a="backup"))],
+        [btn("👨‍🏫 الكادر والغروبات", AdmCB(a="staff")), btn("💾 نسخة احتياطية", AdmCB(a="backup"))],
     ]
     return text, markup(rows)
 
@@ -97,6 +97,59 @@ async def set_admin_group(message: Message, ctx: AppContext) -> None:
         "✅ تم اعتماد هذه المجموعة كمجموعة الإدارة.\n"
         "ستصل هنا طلبات الانتساب ورسائل الطلاب وتقارير المزامنة."
     )
+
+
+@router.message(Command("set_dean_group"))
+async def set_dean_group(message: Message, ctx: AppContext) -> None:
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("أرسل هذا الأمر داخل مجموعة عمادة الكلية.")
+        return
+    await ctx.settings.set("dean_group_id", message.chat.id)
+    audit.info("admin %s set dean group %s", message.from_user.id, message.chat.id)
+    await message.answer(
+        "✅ تم اعتماد هذه المجموعة كمجموعة عمادة الكلية.\n"
+        "ستصلها إشعارات انضمام الكادر المعتمد، وأي موافقات رسمية لاحقاً."
+    )
+
+
+@router.message(Command("set_faculty_name"))
+async def set_faculty_name(message: Message, command: CommandObject, ctx: AppContext) -> None:
+    name = " ".join((command.args or "").split())[:80]
+    if not name:
+        await message.answer("اكتب الاسم بعد الأمر، مثال:\n<code>/set_faculty_name كلية الهندسة المعلوماتية</code>")
+        return
+    await ctx.settings.set("faculty_name", name)
+    audit.info("admin %s set faculty name %r", message.from_user.id, name)
+    await message.answer(f"✅ سيظهر «{html.escape(name)}» في ختم الإعلانات الرسمية.")
+
+
+@router.message(Command("set_announce_channel"))
+async def set_announce_channel(message: Message, command: CommandObject, ctx: AppContext, bot: Bot) -> None:
+    arg = (command.args or "").strip()
+    if arg == "-":
+        await ctx.settings.set("announce_channel_id", "")
+        await message.answer("✅ أُلغي ربط قناة الإعلانات.")
+        return
+    if not arg.lstrip("-").isdigit():
+        await message.answer(
+            "أضف البوت مشرفاً (صلاحية نشر الرسائل) في قناة الإعلانات، ثم أرسل رقمها:\n"
+            "<code>/set_announce_channel -1001234567890</code>\nولإلغاء الربط: <code>/set_announce_channel -</code>"
+        )
+        return
+    try:
+        await bot.send_message(int(arg), "✅ تم ربط هذه القناة كقناة الإعلانات الرسمية.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.answer("⚠️ لا أستطيع النشر في هذه القناة. تأكد أن البوت مشرف فيها وأن الرقم صحيح.")
+        return
+    await ctx.settings.set("announce_channel_id", int(arg))
+    audit.info("admin %s set announce channel %s", message.from_user.id, arg)
+    await message.answer("✅ ستُنشر الإعلانات المعتمدة في هذه القناة أيضاً.")
+
+
+@router.message(Command("unset_dean_group"))
+async def unset_dean_group(message: Message, ctx: AppContext) -> None:
+    await ctx.settings.set("dean_group_id", "")
+    await message.answer("✅ أُلغي ربط مجموعة العمادة.")
 
 
 @router.message(Command("unset_admin_group"))

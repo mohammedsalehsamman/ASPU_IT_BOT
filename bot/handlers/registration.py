@@ -21,9 +21,9 @@ from bot.context import AppContext
 from bot.db.base import utcnow
 from bot.db.models import APPROVED, BANNED, PENDING, REJECTED, User
 from bot.keyboards import btn, chunk, main_menu, markup
-from bot.services import roster
+from bot.services import roles, roster
 from bot.services.approval import approve_user
-from bot.services.notify import send_request, send_to_admins
+from bot.services.notify import safe_send, send_request, send_to_admins
 from bot.utils.arabic import is_arabic_name, to_ascii_digits
 from bot.utils.tg import user_link
 
@@ -64,6 +64,9 @@ async def cmd_start(
     bot: Bot,
 ) -> None:
     await state.clear()
+    if command.args and command.args.startswith("staff_"):
+        await _redeem_staff_invite(message, command.args[len("staff_"):], session, ctx, bot)
+        return
     if is_admin or (db_user and db_user.status == APPROVED):
         name = html.escape(db_user.full_name.split()[0]) if db_user and db_user.full_name else ""
         await message.answer(
@@ -84,6 +87,38 @@ async def cmd_start(
     if db_user and db_user.status == REJECTED and db_user.reject_reason:
         text += f"\n\n⚠️ تم رفض طلبك السابق: {html.escape(db_user.reject_reason)}"
     await message.answer(text, reply_markup=_begin_kb())
+
+
+async def _redeem_staff_invite(
+    message: Message, token: str, session: AsyncSession, ctx: AppContext, bot: Bot
+) -> None:
+    """رابط دعوة رسمي للكادر (دكتور، عميد…): يُستخدم مرة واحدة."""
+    try:
+        staff = await roles.redeem_invite(
+            session, token[:32], message.from_user.id, message.from_user.username, message.from_user.full_name
+        )
+    except roles.InviteError as e:
+        await message.answer(f"⚠️ {e}")
+        return
+    await message.answer(
+        f"✅ أهلاً <b>{html.escape(staff.official_name)}</b>\n"
+        f"تم اعتماد حسابك رسمياً بصفة: {roles.ROLE_LABELS[staff.role]}\n\n"
+        "ستصلك مجموعات موادك ولوحة الكادر هنا فور تعيينها من الإدارة.",
+        reply_markup=main_menu(ctx.is_admin(staff.tg_id)),
+    )
+    if staff.role in ("doctor", "assistant"):
+        from bot.main import bot_staff_commands
+
+        await bot_staff_commands(bot, staff.tg_id)
+        await message.answer("🎓 افتح لوحة رفع المحتوى والإعلانات بالأمر /staff")
+    notice = (
+        "🆕 <b>انضمام كادر معتمد</b>\n"
+        f"{roles.ROLE_LABELS[staff.role]}: <b>{html.escape(staff.official_name)}</b>\n"
+        f"💬 {user_link(staff.tg_id, staff.official_name, message.from_user.username)}"
+    )
+    if ctx.dean_group_id and ctx.dean_group_id != ctx.admin_group_id:
+        await safe_send(bot, ctx.dean_group_id, notice, disable_web_page_preview=True)
+    await send_to_admins(bot, ctx, notice, disable_web_page_preview=True)
 
 
 async def _handle_deep_link(
