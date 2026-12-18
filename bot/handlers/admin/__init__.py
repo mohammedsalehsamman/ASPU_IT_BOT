@@ -12,6 +12,7 @@ from bot.handlers.admin import (
     staff,
     students,
     subjects,
+    timetable,
 )
 
 
@@ -29,6 +30,7 @@ def build_admin_router() -> Router:
         settings.router,
         staff.router,
         protection.router,
+        timetable.router,
         panel.router,  # الأخير: يحوي رد الدعم والأوامر العامة
     )
     return router

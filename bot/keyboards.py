@@ -17,10 +17,10 @@ from bot.callbacks import FileCB, NavCB
 def main_menu(is_admin: bool = False) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text=texts.BTN_MY), KeyboardButton(text=texts.BTN_SUBJECTS)],
+        [KeyboardButton(text=texts.BTN_TIMETABLE), KeyboardButton(text=texts.BTN_EXAMS)],
         [KeyboardButton(text=texts.BTN_SEARCH), KeyboardButton(text=texts.BTN_LATEST)],
         [KeyboardButton(text=texts.BTN_FAVS), KeyboardButton(text=texts.BTN_ACCOUNT)],
-        [KeyboardButton(text=texts.BTN_EXAMS), KeyboardButton(text=texts.BTN_SUPPORT)],
-        [KeyboardButton(text=texts.BTN_COMPLAINT)],
+        [KeyboardButton(text=texts.BTN_SUPPORT), KeyboardButton(text=texts.BTN_COMPLAINT)],
     ]
     if is_admin:
         rows.append([KeyboardButton(text=texts.BTN_ADMIN)])

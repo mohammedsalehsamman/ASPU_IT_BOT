@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AdmCB
+from bot.callbacks import AdmCB, DeanCB, TtCB
 from bot.context import AppContext
 from bot.db.base import utcnow
 from bot.db.models import (
@@ -59,6 +59,7 @@ async def panel_view(session: AsyncSession, ctx: AppContext):
         [btn("🔄 Google Drive", AdmCB(a="drive")), btn("📢 إذاعة", AdmCB(a="broadcast"))],
         [btn("📊 إحصائيات", AdmCB(a="stats")), btn("⚙️ الإعدادات", AdmCB(a="settings"))],
         [btn("👨‍🏫 الكادر والغروبات", AdmCB(a="staff")), btn("💾 نسخة احتياطية", AdmCB(a="backup"))],
+        [btn("🗓 البرنامج الأسبوعي", TtCB(a="home")), btn("🏛 لوحة العمادة", DeanCB(a="home"))],
     ]
     return text, markup(rows)
 
@@ -144,6 +145,32 @@ async def set_announce_channel(message: Message, command: CommandObject, ctx: Ap
     await ctx.settings.set("announce_channel_id", int(arg))
     audit.info("admin %s set announce channel %s", message.from_user.id, arg)
     await message.answer("✅ ستُنشر الإعلانات المعتمدة في هذه القناة أيضاً.")
+
+
+@router.message(Command("set_backup_channel"))
+async def set_backup_channel(message: Message, command: CommandObject, ctx: AppContext, bot: Bot) -> None:
+    """قناة خاصة تحفظ النسخ الاحتياطية اليومية خارج السيرفر (فيها بيانات الطلاب: الأدمن فقط)."""
+    arg = (command.args or "").strip()
+    if arg == "-":
+        await ctx.settings.set("backup_channel_id", "")
+        audit.info("admin %s unset backup channel", message.from_user.id)
+        await message.answer("✅ أُلغي ربط قناة النسخ الاحتياطية. تبقى النسخة اليومية تصلك على الخاص.")
+        return
+    if not arg.lstrip("-").isdigit():
+        await message.answer(
+            "أنشئ قناة <b>خاصة</b> لا يوجد فيها غيرك، وأضف البوت مشرفاً بصلاحية النشر، ثم أرسل رقمها:\n"
+            "<code>/set_backup_channel -1001234567890</code>\nولإلغاء الربط: <code>/set_backup_channel -</code>\n\n"
+            "⚠️ النسخة فيها بيانات الطلاب، فلا تضف أحداً آخر للقناة."
+        )
+        return
+    try:
+        await bot.send_message(int(arg), "✅ تم ربط هذه القناة لحفظ النسخ الاحتياطية اليومية.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.answer("⚠️ لا أستطيع النشر في هذه القناة. تأكد أن البوت مشرف فيها وأن الرقم صحيح.")
+        return
+    await ctx.settings.set("backup_channel_id", int(arg))
+    audit.info("admin %s set backup channel %s", message.from_user.id, arg)
+    await message.answer("✅ ستصل النسخة الاحتياطية اليومية لهذه القناة أيضاً.")
 
 
 @router.message(Command("unset_dean_group"))

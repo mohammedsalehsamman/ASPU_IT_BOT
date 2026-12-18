@@ -333,16 +333,20 @@ async def _can_manage(ctx: AppContext, session: AsyncSession, user_id: int) -> b
     return roles.has_perm(await official.role_of(session, user_id), "survey.manage", is_admin=ctx.is_admin(user_id, user))
 
 
+def survey_menu_view():
+    return "📊 <b>استبيانات تقييم المقررات</b>", markup(
+        [[btn("➕ استبيان جديد لمادة", SvCB(a="new"))], [btn("📋 المفتوحة / الإغلاق", SvCB(a="list"))]]
+    )
+
+
 @manager_router.message(Command("survey"), F.chat.type == ChatType.PRIVATE)
 async def cmd_survey(message: Message, session: AsyncSession, ctx: AppContext, state: FSMContext) -> None:
     await state.clear()
     if not await _can_manage(ctx, session, message.from_user.id):
         await message.answer("⛔ هذا الأمر للعمادة ورؤساء الأقسام والإدارة فقط.")
         return
-    await message.answer(
-        "📊 <b>استبيانات تقييم المقررات</b>",
-        reply_markup=markup([[btn("➕ استبيان جديد لمادة", SvCB(a="new"))], [btn("📋 المفتوحة / الإغلاق", SvCB(a="list"))]]),
-    )
+    text, kb = survey_menu_view()
+    await message.answer(text, reply_markup=kb)
 
 
 @manager_router.callback_query(SvCB.filter(F.a == "new"))

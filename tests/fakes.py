@@ -236,6 +236,7 @@ def _detach_routers() -> None:
         browse,
         contributions,
         coursework,
+        dean,
         exams,
         fallback,
         groups,
@@ -243,6 +244,7 @@ def _detach_routers() -> None:
         my_subjects,
         official,
         registration,
+        timetable,
         user_extra,
     )
     from bot.handlers import (
@@ -260,12 +262,17 @@ def _detach_routers() -> None:
     )
     from bot.handlers.admin import contributions as admin_contributions
     from bot.handlers.admin import exams as admin_exams
+    from bot.handlers.admin import timetable as admin_timetable
 
     for mod in (browse, contributions, exams, fallback, groups, inline, my_subjects, registration, user_extra,
-                teaching_handlers, official,
-                broadcast, panel, protection, requests, settings, staff, students, subjects, admin_contributions, admin_exams):
+                teaching_handlers, official, dean,
+                broadcast, panel, protection, requests, settings, staff, students, subjects, admin_contributions, admin_exams,
+                admin_timetable):
         mod.router._parent_router = None
     groups.admin_router._parent_router = None
+    staff.manage_router._parent_router = None
+    timetable.student_router._parent_router = None
+    timetable.teacher_router._parent_router = None
     teaching_handlers.student_router._parent_router = None
     official.student_router._parent_router = None
     coursework.student_router._parent_router = None

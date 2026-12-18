@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -458,6 +459,73 @@ class GroupWarn(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     count: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+
+# ---------- التقويم الأكاديمي ----------
+
+
+class CalendarEvent(Base):
+    """موعد رسمي في التقويم الأكاديمي (تسجيل، امتحانات، عطلة…). year=None = كل الكلية."""
+
+    __tablename__ = "calendar_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    starts_on: Mapped[date] = mapped_column(Date, index=True)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    year: Mapped[int | None] = mapped_column(Integer)
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    reminded_7: Mapped[bool] = mapped_column(default=False)
+    reminded_1: Mapped[bool] = mapped_column(default=False)
+
+
+# ---------- البرنامج الأسبوعي ----------
+
+SLOT_CANCELLED = "cancelled"
+SLOT_MOVED = "moved"
+
+
+class LectureSlot(Base):
+    """محاضرة أسبوعية ثابتة. weekday: الاثنين = 0 (مثل datetime.weekday). الأوقات «HH:MM» بالتوقيت المحلي."""
+
+    __tablename__ = "lecture_slots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    weekday: Mapped[int] = mapped_column(Integer, index=True)
+    start: Mapped[str] = mapped_column(String(5))
+    end: Mapped[str] = mapped_column(String(5), default="")
+    room: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="")  # نظري / عملي
+    section: Mapped[str] = mapped_column(String(32), default="")  # الفئة
+    lecturer: Mapped[str] = mapped_column(String(128), default="")
+
+
+class SlotChange(Base):
+    """تغيير لمحاضرة بتاريخ محدد فقط (إلغاء أو نقل) دون مس البرنامج الدائم."""
+
+    __tablename__ = "slot_changes"
+
+    slot_id: Mapped[int] = mapped_column(
+        ForeignKey("lecture_slots.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    on_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    status: Mapped[str] = mapped_column(String(10))
+    new_start: Mapped[str] = mapped_column(String(5), default="")
+    new_room: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TimetableOptIn(Base):
+    """طالب اشترك بالتذكير الصباحي بمحاضرات اليوم."""
+
+    __tablename__ = "timetable_optin"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
 
 
 # شروط جاهزة للاستعلامات

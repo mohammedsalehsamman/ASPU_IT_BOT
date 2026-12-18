@@ -52,19 +52,22 @@ class Complain(StatesGroup):
 # ---------- كتابة إعلان ----------
 
 
+def announce_start_view():
+    """أول شاشة في كتابة إعلان رسمي (من /announce أو من لوحة العمادة)."""
+    return "📌 <b>إعلان رسمي</b>\nلمن يُوجَّه؟", markup([
+        [btn("🏛 كل طلاب الكلية", OffCB(a="sc", v=0))],
+        [btn("🎓 سنة دراسية", OffCB(a="sc", v=1)), btn("📚 مادة", OffCB(a="sc", v=2))],
+    ])
+
+
 @router.message(Command("announce"), F.chat.type == ChatType.PRIVATE)
 async def cmd_announce(message: Message, session: AsyncSession, ctx: AppContext, state: FSMContext) -> None:
     await state.clear()
     if not await official.can_write(ctx, session, message.from_user.id):
         await message.answer("⛔ هذا الأمر للعمادة ورؤساء الأقسام والإدارة فقط.")
         return
-    await message.answer(
-        "📌 <b>إعلان رسمي</b>\nلمن يُوجَّه؟",
-        reply_markup=markup([
-            [btn("🏛 كل طلاب الكلية", OffCB(a="sc", v=0))],
-            [btn("🎓 سنة دراسية", OffCB(a="sc", v=1)), btn("📚 مادة", OffCB(a="sc", v=2))],
-        ]),
-    )
+    text, kb = announce_start_view()
+    await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(OffCB.filter(F.a == "sc"))

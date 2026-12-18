@@ -106,11 +106,13 @@ async def _redeem_staff_invite(
         "ستصلك مجموعات موادك ولوحة الكادر هنا فور تعيينها من الإدارة.",
         reply_markup=main_menu(ctx.is_admin(staff.tg_id)),
     )
-    if staff.role in ("doctor", "assistant"):
-        from bot.main import bot_staff_commands
+    from bot.main import bot_staff_commands
 
-        await bot_staff_commands(bot, staff.tg_id)
+    await bot_staff_commands(bot, staff.tg_id, staff.role)
+    if staff.role in ("doctor", "assistant"):
         await message.answer("🎓 افتح لوحة رفع المحتوى والإعلانات بالأمر /staff")
+    elif staff.role in ("dean", "head"):
+        await message.answer("🏛 افتح لوحة العمادة بالأمر /dean: الإعلانات، الشكاوى، الكادر، والتقويم.")
     notice = (
         "🆕 <b>انضمام كادر معتمد</b>\n"
         f"{roles.ROLE_LABELS[staff.role]}: <b>{html.escape(staff.official_name)}</b>\n"

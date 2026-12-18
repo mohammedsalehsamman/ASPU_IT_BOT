@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot import texts
 from bot.db.models import Favorite, File, Subject
-from bot.drive.client import MAX_UPLOAD_BYTES, DriveClient, DriveError, FileTooLarge, drive_view_url
+from bot.drive.client import (
+    MAX_UPLOAD_BYTES,
+    DriveClient,
+    DriveError,
+    FileTooLarge,
+    drive_view_url,
+)
 from bot.keyboards import file_actions, markup, url_btn
 from bot.services.activity import ActivityBuffer
 from bot.services.settings import AppSettings
@@ -112,6 +118,9 @@ class Delivery:
         # 2) الإرسال
         sent = await self._send_cached(bot, chat_id, f, caption, kwargs)
         if not sent:
+            if f.size == 0:  # تيليغرام يرفض الملفات الفارغة
+                await bot.send_message(chat_id, f"{texts.EMPTY_FILE}\n{html.escape(f.name)}", reply_markup=link_kb)
+                return False
             if f.size and f.size > MAX_UPLOAD_BYTES:
                 await bot.send_message(chat_id, f"{texts.TOO_LARGE}\n{html.escape(f.name)}", reply_markup=link_kb)
                 return True
@@ -200,7 +209,8 @@ class Delivery:
                         select(File.id).where(
                             File.tg_file_id.is_(None),
                             File.removed.is_(False),
-                            (File.size.is_(None)) | (File.size <= MAX_UPLOAD_BYTES),
+                            # الملفات الفارغة يرفضها تيليغرام في كل مرة، فلا داعي لمحاولتها
+                            (File.size.is_(None)) | ((File.size > 0) & (File.size <= MAX_UPLOAD_BYTES)),
                         )
                     )
                 ).all()

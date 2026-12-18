@@ -35,6 +35,7 @@ from bot.handlers import (
     browse,
     contributions,
     coursework,
+    dean,
     exams,
     fallback,
     groups,
@@ -43,12 +44,15 @@ from bot.handlers import (
     official,
     registration,
     staff,
+    timetable,
     user_extra,
 )
 from bot.handlers.admin import build_admin_router
+from bot.handlers.admin import staff as admin_staff
 from bot.middlewares.db import DbMiddleware
 from bot.middlewares.throttle import ThrottleMiddleware
 from bot.services import groups as group_service
+from bot.services import uptime
 from bot.services.activity import ActivityBuffer
 from bot.services.delivery import Delivery
 from bot.services.jobs import run_sync
@@ -111,6 +115,8 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         dp.inline_query.outer_middleware(throttle)  # كل استعلام مضمّن = بحث في قاعدة البيانات
     dp.include_routers(
         build_admin_router(),
+        admin_staff.manage_router,  # إدارة الكادر: الأدمن والعمادة
+        dean.router,
         groups.router,
         groups.admin_router,
         official.router,
@@ -119,6 +125,7 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         my_subjects.router,
         contributions.router,
         exams.router,
+        timetable.student_router,
         coursework.manager_router,
         coursework.student_router,
         official.student_router,  # الزر نصي: قبل البحث النصي
@@ -126,6 +133,7 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         user_extra.router,
         inline.router,
         staff.router,
+        timetable.teacher_router,
         coursework.teacher_router,  # متأخر: فلتر الكادر يستعلم قاعدة البيانات
         fallback.router,
     )
@@ -166,21 +174,32 @@ async def start_userbot(cfg: Config):
 
 
 async def set_staff_commands(bot: Bot, ctx: AppContext) -> None:
-    """أمر /staff يظهر في قائمة أوامر الكادر المعتمد فقط."""
+    """/staff للدكتور والمعيد، و/dean للعميد ورئيس القسم، في قائمة أوامرهم فقط."""
     from sqlalchemy import select as _select
 
     from bot.db.models import Staff
 
     async with ctx.session_maker() as s:
-        staff_ids = (await s.scalars(_select(Staff.tg_id).where(Staff.role.in_(("doctor", "assistant"))))).all()
-    for staff_id in staff_ids:
-        await bot_staff_commands(bot, staff_id)
+        rows = (await s.execute(_select(Staff.tg_id, Staff.role))).all()
+    for staff_id, role in rows:
+        await bot_staff_commands(bot, staff_id, role)
 
 
-async def bot_staff_commands(bot: Bot, chat_id: int) -> None:
+STAFF_COMMANDS = {
+    "doctor": ("staff", "لوحة الكادر"),
+    "assistant": ("staff", "لوحة الكادر"),
+    "dean": ("dean", "لوحة العمادة"),
+    "head": ("dean", "لوحة العمادة"),
+}
+
+
+async def bot_staff_commands(bot: Bot, chat_id: int, role: str = "doctor") -> None:
+    extra = STAFF_COMMANDS.get(role)
+    if extra is None:
+        return
     cmds = [
         BotCommand(command="start", description="القائمة الرئيسية"),
-        BotCommand(command="staff", description="لوحة الكادر"),
+        BotCommand(command=extra[0], description=extra[1]),
         BotCommand(command="cancel", description="إلغاء العملية الحالية"),
     ]
     try:
@@ -224,6 +243,7 @@ async def main() -> None:
     ctx.group_creator = userbot
 
     dp = build_dispatcher(ctx)
+    uptime.install(bot, ctx)  # تنبيه الأدمن بعد عودة الاتصال إذا انقطع طويلاً
 
     scheduler = AsyncIOScheduler(timezone=cfg.timezone)
     add_jobs(scheduler, bot, ctx)

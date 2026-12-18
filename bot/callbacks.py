@@ -172,3 +172,27 @@ class SvCB(CallbackData, prefix="sv"):
     a: str
     id: int = 0
     v: int = 0
+
+
+class DeanCB(CallbackData, prefix="dn"):
+    """لوحة العمادة. a: home|ann|cmp|c|cr|sv|rep"""
+
+    a: str
+    id: int = 0
+
+
+class CalCB(CallbackData, prefix="ca"):
+    """التقويم الأكاديمي. a: home|add|sc|del|delyes|ann|annyes"""
+
+    a: str
+    id: int = 0
+    v: int = 0
+
+
+class TtCB(CallbackData, prefix="tt"):
+    """البرنامج. طالب: today|week|cal|rem. أدمن: home|up|clr|clryes. دكتور: cx|cxs|cxa"""
+
+    a: str
+    id: int = 0
+    sid: int = 0
+    v: int = 0

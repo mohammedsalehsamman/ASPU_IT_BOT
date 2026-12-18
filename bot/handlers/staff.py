@@ -217,15 +217,25 @@ async def upload_title_expected(message: Message) -> None:
 # ---------- إعلان وإلغاء محاضرة ----------
 
 
-@router.callback_query(TchCB.filter(F.a.in_({"ann", "cx"})))
+@router.callback_query(TchCB.filter(F.a.in_({"ann", "cx", "cxt"})))
 async def announce_start(
-    call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff, state: FSMContext
+    call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff, state: FSMContext,
+    ctx: AppContext,
 ) -> None:
     subject = await _own_subject(session, staff, callback_data.sid)
     if subject is None:
         await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
         return
-    kind = "cancel" if callback_data.a == "cx" else "ann"
+    if callback_data.a == "cx":
+        # للمادة برنامج أسبوعي: يختار الدكتور الموعد فيُسجَّل في برنامج الطلاب ويُعلن
+        from bot.handlers.timetable import occurrence_picker
+
+        picker = await occurrence_picker(session, ctx, subject)
+        if picker is not None:
+            await state.clear()
+            await show(call, *picker)
+            return
+    kind = "cancel" if callback_data.a in ("cx", "cxt") else "ann"
     await state.set_state(Announce.text)
     await state.update_data(sid=subject.id, kind=kind)
     hint = (

@@ -1,4 +1,7 @@
-"""👨‍🏫 الكادر والغروبات: دعوة الدكاترة والعمادة برابط رسمي، تعيين المواد، وإنشاء غروبات المواد."""
+"""👨‍🏫 الكادر والغروبات: دعوة الدكاترة والعمادة برابط رسمي، تعيين المواد، وإنشاء غروبات المواد.
+
+إدارة الكادر (manage_router) متاحة للأدمن وللعميد ورئيس القسم، لكن العمادة تدير الدكاترة والمعيدين
+والمندوبين فقط. إنشاء الغروبات وحمايتها (router) للأدمن فقط."""
 
 from __future__ import annotations
 
@@ -15,16 +18,20 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
-from bot.callbacks import AdmCB, GrpCB, StaffCB
+from bot.callbacks import AdmCB, DeanCB, GrpCB, StaffCB
 from bot.context import AppContext
 from bot.db.models import VISIBLE_SUBJECT, CourseGroup, Staff, Subject, SubjectStaff
+from bot.filters import CanManage
 from bot.handlers.admin.panel import back_to_panel
 from bot.handlers.common import show
 from bot.keyboards import btn, chunk, markup, short
 from bot.services import groups, roles
 from bot.services.notify import safe_send
 
-router = Router(name="admin_staff")
+router = Router(name="admin_staff")  # داخل راوتر الأدمن
+manage_router = Router(name="staff_manage")
+manage_router.message.filter(CanManage())  # رسائله كلها حالات FSM
+manage_router.callback_query.filter(CanManage(StaffCB.__prefix__))
 audit = logging.getLogger("audit")
 log = logging.getLogger(__name__)
 
@@ -33,25 +40,36 @@ class Invite(StatesGroup):
     name = State()
 
 
-
 # ---------- القائمة ----------
 
 
-async def _menu_view(session: AsyncSession, ctx: AppContext):
+def _back_home(is_admin: bool) -> list:
+    """زر الرجوع: لوحة الإدارة للأدمن، ولوحة العمادة للعميد ورئيس القسم."""
+    return back_to_panel() if is_admin else [btn("🔙 لوحة العمادة", DeanCB(a="home"))]
+
+
+async def _menu_view(session: AsyncSession, ctx: AppContext, is_admin: bool = True):
     staff = (await session.scalars(select(Staff).order_by(Staff.role, Staff.official_name))).all()
-    total = await session.scalar(select(func.count()).select_from(Subject).where(VISIBLE_SUBJECT)) or 0
-    have = await session.scalar(select(func.count()).select_from(CourseGroup).where(CourseGroup.status == "active")) or 0
-    text = (
-        "👨‍🏫 <b>الكادر والغروبات</b>\n\n"
-        f"👥 غروبات المواد: {have} من {total}\n"
-        f"🤖 الحساب المساعد: {'مفعّل ✅' if ctx.group_creator else 'غير مفعّل (الربط يدوي)'}\n"
-        f"🏛 مجموعة العمادة: {'مضبوطة ✅' if ctx.dean_group_id else 'غير مضبوطة (/set_dean_group)'}\n"
-        f"👨‍🏫 الكادر المعتمد: {len(staff)}"
-    )
+    lines = ["👨‍🏫 <b>الكادر" + (" والغروبات" if is_admin else "") + "</b>\n"]
+    if is_admin:
+        total = await session.scalar(select(func.count()).select_from(Subject).where(VISIBLE_SUBJECT)) or 0
+        have = await session.scalar(
+            select(func.count()).select_from(CourseGroup).where(CourseGroup.status == "active")
+        ) or 0
+        lines += [
+            f"👥 غروبات المواد: {have} من {total}",
+            f"🤖 الحساب المساعد: {'مفعّل ✅' if ctx.group_creator else 'غير مفعّل (الربط يدوي)'}",
+            f"🏛 مجموعة العمادة: {'مضبوطة ✅' if ctx.dean_group_id else 'غير مضبوطة (/set_dean_group)'}",
+        ]
+    lines.append(f"👨‍🏫 الكادر المعتمد: {len(staff)}")
+    text = "\n".join(lines)
     rows = [[btn("➕ دعوة عضو كادر", StaffCB(a="new"))]]
     for st in staff[:40]:
         label = roles.ROLE_LABELS[st.role].split()[0]
         rows.append([btn(short(f"{label} {st.official_name}"), StaffCB(a="card", id=st.tg_id))])
+    if not is_admin:
+        rows.append(_back_home(False))
+        return text, markup(rows)
     if ctx.group_creator:
         rows.append([btn("🧪 تجربة أول مادتين", GrpCB(a="pilot"))])
         rows.append([btn("🏗 إنشاء كل الغروبات الناقصة", GrpCB(a="make"))])
@@ -68,19 +86,43 @@ async def staff_menu(call: CallbackQuery, state: FSMContext, session: AsyncSessi
     await show(call, *await _menu_view(session, ctx))
 
 
+@manage_router.callback_query(StaffCB.filter(F.a == "menu"))
+async def staff_menu_any(
+    call: CallbackQuery, state: FSMContext, session: AsyncSession, ctx: AppContext, is_admin: bool
+) -> None:
+    await state.clear()
+    await show(call, *await _menu_view(session, ctx, is_admin))
+
+
+async def _target(session: AsyncSession, staff_id: int, is_admin: bool) -> Staff | None:
+    """عضو كادر يملك صاحب الطلب إدارته. العمادة لا تدير العميد ولا رئيس القسم."""
+    st = await session.get(Staff, staff_id)
+    if st is None or not roles.can_manage_role(st.role, is_admin=is_admin):
+        return None
+    return st
+
+
 # ---------- دعوة عضو كادر ----------
 
 
-@router.callback_query(StaffCB.filter(F.a == "new"))
-async def invite_pick_role(call: CallbackQuery) -> None:
-    rows = [[btn(label, StaffCB(a="role", v=i))] for i, (role, label) in enumerate(roles.ROLE_LABELS.items())]
-    rows.append([btn(texts.BTN_BACK, AdmCB(a="staff"))])
+@manage_router.callback_query(StaffCB.filter(F.a == "new"))
+async def invite_pick_role(call: CallbackQuery, is_admin: bool) -> None:
+    rows = [
+        [btn(label, StaffCB(a="role", v=i))]
+        for i, (role, label) in enumerate(roles.ROLE_LABELS.items())
+        if roles.can_manage_role(role, is_admin=is_admin)
+    ]
+    rows.append([btn(texts.BTN_BACK, StaffCB(a="menu"))])
     await show(call, "اختر دور الشخص:", markup(rows))
 
 
-@router.callback_query(StaffCB.filter(F.a == "role"))
-async def invite_ask_name(call: CallbackQuery, callback_data: StaffCB, state: FSMContext) -> None:
-    role = list(roles.ROLE_LABELS)[callback_data.v]
+@manage_router.callback_query(StaffCB.filter(F.a == "role"))
+async def invite_ask_name(call: CallbackQuery, callback_data: StaffCB, state: FSMContext, is_admin: bool) -> None:
+    all_roles = list(roles.ROLE_LABELS)
+    role = all_roles[callback_data.v] if 0 <= callback_data.v < len(all_roles) else None
+    if role is None or not roles.can_manage_role(role, is_admin=is_admin):
+        await call.answer("⛔ دعوة هذا الدور من صلاحية إدارة البوت فقط.", show_alert=True)
+        return
     await state.set_state(Invite.name)
     await state.update_data(role=role)
     await call.message.answer(
@@ -89,8 +131,10 @@ async def invite_ask_name(call: CallbackQuery, callback_data: StaffCB, state: FS
     await call.answer()
 
 
-@router.message(Invite.name, F.text)
-async def invite_create(message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext) -> None:
+@manage_router.message(Invite.name, F.text)
+async def invite_create(
+    message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext, is_admin: bool
+) -> None:
     name = " ".join(message.text.split())
     if name.startswith("/"):
         await state.clear()
@@ -101,13 +145,16 @@ async def invite_create(message: Message, state: FSMContext, session: AsyncSessi
         return
     data = await state.get_data()
     await state.clear()
+    if not roles.can_manage_role(data.get("role", ""), is_admin=is_admin):
+        await message.answer("⛔ دعوة هذا الدور من صلاحية إدارة البوت فقط.")
+        return
     invite = await roles.create_invite(session, data["role"], name, message.from_user.id)
     link = roles.invite_link(ctx.bot_username, invite.token)
     await message.answer(
         f"✅ رابط دعوة لـ <b>{html.escape(invite.official_name)}</b> ({roles.ROLE_LABELS[invite.role]})\n\n"
         f"<code>{link}</code>\n\n"
         f"⏳ صالح {roles.INVITE_TTL_HOURS} ساعة ويعمل <b>مرة واحدة</b> فقط. أرسله له عبر قناة رسمية.",
-        reply_markup=markup([[btn("🔙 الكادر", AdmCB(a="staff"))]]),
+        reply_markup=markup([[btn("🔙 الكادر", StaffCB(a="menu"))]]),
         disable_web_page_preview=True,
     )
 
@@ -115,10 +162,10 @@ async def invite_create(message: Message, state: FSMContext, session: AsyncSessi
 # ---------- بطاقة عضو الكادر وتعيين المواد ----------
 
 
-async def _card_view(session: AsyncSession, staff_id: int):
+async def _card_view(session: AsyncSession, staff_id: int, is_admin: bool = True):
     st = await session.get(Staff, staff_id)
     if st is None:
-        return "⚠️ غير موجود.", markup([[btn(texts.BTN_BACK, AdmCB(a="staff"))]])
+        return "⚠️ غير موجود.", markup([[btn(texts.BTN_BACK, StaffCB(a="menu"))]])
     subjects = (await session.scalars(
         select(Subject).join(SubjectStaff, SubjectStaff.subject_id == Subject.id)
         .where(SubjectStaff.staff_id == staff_id).order_by(Subject.year, Subject.code)
@@ -131,21 +178,26 @@ async def _card_view(session: AsyncSession, staff_id: int):
         "📚 المواد المعيّنة:" if subjects else "📭 لا مواد معيّنة بعد.",
     ]
     lines += [f"• {html.escape(s.title)}" for s in subjects]
-    rows = [
-        [btn("📚 تعيين / إلغاء مواد", StaffCB(a="yr", id=staff_id))],
-        [btn("🗑 إزالة من الكادر", StaffCB(a="del", id=staff_id))],
-        [btn(texts.BTN_BACK, AdmCB(a="staff"))],
-    ]
+    rows = []
+    if roles.can_manage_role(st.role, is_admin=is_admin):
+        rows += [
+            [btn("📚 تعيين / إلغاء مواد", StaffCB(a="yr", id=staff_id))],
+            [btn("🗑 إزالة من الكادر", StaffCB(a="del", id=staff_id))],
+        ]
+    rows.append([btn(texts.BTN_BACK, StaffCB(a="menu"))])
     return "\n".join(lines), markup(rows)
 
 
-@router.callback_query(StaffCB.filter(F.a == "card"))
-async def staff_card(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession) -> None:
-    await show(call, *await _card_view(session, callback_data.id))
+@manage_router.callback_query(StaffCB.filter(F.a == "card"))
+async def staff_card(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, is_admin: bool) -> None:
+    await show(call, *await _card_view(session, callback_data.id, is_admin))
 
 
-@router.callback_query(StaffCB.filter(F.a == "yr"))
-async def pick_year(call: CallbackQuery, callback_data: StaffCB) -> None:
+@manage_router.callback_query(StaffCB.filter(F.a == "yr"))
+async def pick_year(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, is_admin: bool) -> None:
+    if await _target(session, callback_data.id, is_admin) is None:
+        await call.answer("⛔ غير مصرح.", show_alert=True)
+        return
     buttons = [btn(name, StaffCB(a="sj", id=callback_data.id, v=y)) for y, name in texts.YEAR_NAMES.items()]
     rows = chunk(buttons, 2) + [[btn(texts.BTN_BACK, StaffCB(a="card", id=callback_data.id))]]
     await show(call, "📚 اختر سنة المادة:", markup(rows))
@@ -164,22 +216,25 @@ async def _subjects_view(session: AsyncSession, staff_id: int, year: int):
     return "اضغط على المادة لتعيينها أو إلغاء تعيينها:", markup(rows)
 
 
-@router.callback_query(StaffCB.filter(F.a == "sj"))
-async def staff_subjects(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession) -> None:
+@manage_router.callback_query(StaffCB.filter(F.a == "sj"))
+async def staff_subjects(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, is_admin: bool) -> None:
+    if await _target(session, callback_data.id, is_admin) is None:
+        await call.answer("⛔ غير مصرح.", show_alert=True)
+        return
     await show(call, *await _subjects_view(session, callback_data.id, callback_data.v))
 
 
-@router.callback_query(StaffCB.filter(F.a == "tg"))
+@manage_router.callback_query(StaffCB.filter(F.a == "tg"))
 async def staff_toggle_subject(
-    call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, bot: Bot, ctx: AppContext
+    call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, bot: Bot, ctx: AppContext, is_admin: bool
 ) -> None:
-    staff = await session.get(Staff, callback_data.id)
+    staff = await _target(session, callback_data.id, is_admin)
     subject = await session.get(Subject, callback_data.v)
     if staff is None or subject is None:
         await call.answer("⚠️ غير موجود", show_alert=True)
         return
     assigned = await roles.toggle_subject(session, staff.tg_id, subject.id)
-    audit.info("admin %s %s subject %s for staff %s", call.from_user.id,
+    audit.info("%s %s %s subject %s for staff %s", "admin" if is_admin else "dean", call.from_user.id,
                "assigned" if assigned else "unassigned", subject.id, staff.tg_id)
     group = await groups.get_group(session, subject.id)
     if group is not None and staff.role in roles.GROUP_ADMIN_ROLES:
@@ -194,8 +249,11 @@ async def staff_toggle_subject(
     await show(call, *await _subjects_view(session, staff.tg_id, year))
 
 
-@router.callback_query(StaffCB.filter(F.a == "del"))
-async def staff_delete_confirm(call: CallbackQuery, callback_data: StaffCB) -> None:
+@manage_router.callback_query(StaffCB.filter(F.a == "del"))
+async def staff_delete_confirm(call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, is_admin: bool) -> None:
+    if await _target(session, callback_data.id, is_admin) is None:
+        await call.answer("⛔ غير مصرح.", show_alert=True)
+        return
     await show(
         call,
         "⚠️ إزالته من الكادر وسحب إشرافه من غروبات مواده؟",
@@ -204,18 +262,21 @@ async def staff_delete_confirm(call: CallbackQuery, callback_data: StaffCB) -> N
     )
 
 
-@router.callback_query(StaffCB.filter(F.a == "delyes"))
+@manage_router.callback_query(StaffCB.filter(F.a == "delyes"))
 async def staff_delete(
-    call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, bot: Bot, ctx: AppContext
+    call: CallbackQuery, callback_data: StaffCB, session: AsyncSession, bot: Bot, ctx: AppContext, is_admin: bool
 ) -> None:
+    if await _target(session, callback_data.id, is_admin) is None:
+        await call.answer("⛔ غير مصرح.", show_alert=True)
+        return
     subject_ids = await roles.remove_staff(session, callback_data.id)
     for sid in subject_ids:
         group = await groups.get_group(session, sid)
         if group is not None:
             await groups.promote_staff(bot, group.chat_id, callback_data.id, promote=False)
-    audit.info("admin %s removed staff %s", call.from_user.id, callback_data.id)
+    audit.info("%s %s removed staff %s", "admin" if is_admin else "dean", call.from_user.id, callback_data.id)
     await call.answer("🗑 تمت الإزالة")
-    await show(call, *await _menu_view(session, ctx))
+    await show(call, *await _menu_view(session, ctx, is_admin))
 
 
 # ---------- إنشاء الغروبات ----------
@@ -292,6 +353,6 @@ async def make_groups(
     )
 
 
-@router.message(StateFilter(Invite.name))
+@manage_router.message(StateFilter(Invite.name))
 async def invite_text_expected(message: Message) -> None:
     await message.answer("⚠️ أرسل الاسم نصاً. /cancel للإلغاء")

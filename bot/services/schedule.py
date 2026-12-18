@@ -10,6 +10,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from bot.context import AppContext
+from bot.services.academic import send_calendar_reminders
 from bot.services.coursework import send_assignment_reminders
 from bot.services.exams import send_exam_reminders
 from bot.services.groups import reconcile
@@ -21,6 +22,7 @@ from bot.services.moderation import (
     night_open,
 )
 from bot.services.reports import send_weekly_report
+from bot.services.timetable import MORNING_HOUR, MORNING_MINUTE, send_morning
 from bot.texts import WEEKDAYS
 
 log = logging.getLogger(__name__)
@@ -37,10 +39,12 @@ def _triggers(ctx: AppContext) -> dict:
             day_of_week=ctx.weekly_report_day, hour=ctx.weekly_report_hour, minute=0, timezone=tz
         ),
         "exam_reminder": CronTrigger(hour=ctx.exam_reminder_hour, minute=0, timezone=tz),
+        "calendar_reminder": CronTrigger(hour=ctx.exam_reminder_hour, minute=5, timezone=tz),
         # يطرد من غروبات المواد من لم يعد مسموحاً له (بعد النسخة الاحتياطية بساعة)
         "night_close": CronTrigger(hour=NIGHT_START_HOUR, minute=0, timezone=tz),
         "night_open": CronTrigger(hour=NIGHT_END_HOUR, minute=0, timezone=tz),
         "hw_reminder": IntervalTrigger(minutes=30, timezone=tz),
+        "morning": CronTrigger(hour=MORNING_HOUR, minute=MORNING_MINUTE, timezone=tz),
         "group_reconcile": CronTrigger(hour=(ctx.backup_hour + 1) % 24, minute=0, timezone=tz),
     }
 
@@ -51,9 +55,11 @@ def add_jobs(scheduler: BaseScheduler, bot: Bot, ctx: AppContext) -> None:
         "backup": send_backup,
         "weekly": send_weekly_report,
         "exam_reminder": send_exam_reminders,
+        "calendar_reminder": send_calendar_reminders,
         "night_close": night_close,
         "night_open": night_open,
         "hw_reminder": send_assignment_reminders,
+        "morning": send_morning,
         "group_reconcile": reconcile,
     }
     for job_id, trigger in _triggers(ctx).items():

@@ -50,6 +50,14 @@ PERMS: dict[str, frozenset[str]] = {
 GROUP_ADMIN_ROLES = frozenset({ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP})
 
 
+# ما يستطيع العميد ورئيس القسم دعوته وإدارته. أدوار العمادة نفسها يديرها الأدمن فقط.
+MANAGER_ROLES = (ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP)
+
+
+def can_manage_role(target_role: str, *, is_admin: bool) -> bool:
+    return is_admin or target_role in MANAGER_ROLES
+
+
 def has_perm(role: str | None, perm: str, *, is_admin: bool = False) -> bool:
     if is_admin:
         return True

@@ -60,6 +60,10 @@ class AppContext:
         return self.settings.get_int("announce_channel_id")
 
     @property
+    def backup_channel_id(self) -> int | None:
+        return self.settings.get_int("backup_channel_id")
+
+    @property
     def faculty_name(self) -> str:
         return self.settings.get("faculty_name") or "كلية الهندسة المعلوماتية"
 

@@ -208,7 +208,10 @@ async def create_group_for_subject(bot: Bot, ctx: AppContext, subject_id: int) -
 async def missing_subject_ids(session: AsyncSession) -> list[int]:
     have = select(CourseGroup.subject_id)
     rows = await session.scalars(
-        select(Subject.id).where(VISIBLE_SUBJECT, Subject.id.not_in(have)).order_by(Subject.year, Subject.code)
+        select(Subject.id)
+        .where(VISIBLE_SUBJECT, Subject.id.not_in(have))
+        # المواد بلا سنة (اختيارية أو غير مصنفة) في الآخر، فلا تقع عليها «التجربة»
+        .order_by(Subject.year.is_(None), Subject.year, Subject.code)
     )
     return list(rows.all())
 
