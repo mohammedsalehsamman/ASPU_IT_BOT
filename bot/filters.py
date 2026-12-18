@@ -64,15 +64,16 @@ class RelayReply(Filter):
 
 
 class CanManage(Filter):
-    """الأدمن، أو العميد ورئيس القسم (صلاحية staff.manage): لوحة العمادة وإدارة الكادر والتقويم.
+    """الأدمن، أو العميد ونائبه ورئيس الدائرة (صلاحية staff.manage): لوحة العمادة وإدارة الكادر والتقويم.
 
     الراوتر الذي يحمله يأتي قبل راوترات الطلاب، فيمر به كل حدث. لذلك يُستبعد أولاً
-    بلا قاعدة بيانات ما لا يخص الراوتر: ضغطة ببادئة أخرى، أو رسالة ليست أمره وصاحبها
-    خارج أي حالة FSM. ما تبقى يُفحص فعلياً، فكل handlers الراوتر تبقى محمية."""
+    بلا قاعدة بيانات ما لا يخص الراوتر: ضغطة ببادئة أخرى، أو رسالة ليست أمره ولا أحد أزراره
+    وصاحبها خارج أي حالة FSM. ما تبقى يُفحص فعلياً، فكل handlers الراوتر تبقى محمية."""
 
-    def __init__(self, *prefixes: str, commands: tuple[str, ...] = ()) -> None:
+    def __init__(self, *prefixes: str, commands: tuple[str, ...] = (), texts: tuple[str, ...] = ()) -> None:
         self.prefixes = tuple(f"{p}:" for p in prefixes)
         self.commands = commands
+        self.texts = frozenset(texts)
 
     def _concerns(self, event: TelegramObject, raw_state: str | None) -> bool:
         if isinstance(event, CallbackQuery):
@@ -80,6 +81,8 @@ class CanManage(Filter):
         if raw_state is not None:
             return True
         text = (getattr(event, "text", None) or "").strip()
+        if text in self.texts:
+            return True
         if not text.startswith("/"):
             return False
         return text.split(maxsplit=1)[0][1:].split("@")[0].lower() in self.commands

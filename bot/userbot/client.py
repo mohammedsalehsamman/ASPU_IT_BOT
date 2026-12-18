@@ -55,7 +55,7 @@ class TelethonGroupCreator:
                 ban_users=True,
                 invite_users=True,
                 pin_messages=True,
-                add_admins=True,  # لترقية الدكتور والمندوب
+                add_admins=True,  # لترقية الدكتور والمعيد
                 manage_call=False,
             )
             await self._client(EditAdminRequest(channel, bot_entity, rights, rank="bot"))

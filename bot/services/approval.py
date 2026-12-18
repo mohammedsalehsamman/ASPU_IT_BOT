@@ -12,6 +12,7 @@ from bot.callbacks import MyCB
 from bot.context import AppContext
 from bot.db.models import APPROVED, REJECTED, User
 from bot.keyboards import btn, main_menu, markup
+from bot.services import feed
 from bot.services.notify import safe_send
 
 log = logging.getLogger("audit")
@@ -39,6 +40,9 @@ async def approve_user(bot: Bot, user: User, admin_id: int | None, ctx: AppConte
             "لتظهر لك مباشرة وتصلك إشعاراتها فقط.",
             reply_markup=markup([[btn("📌 اختر موادك", MyCB(a="edit"))]]),
         )
+        if (kb := feed.join_markup(ctx)) is not None:
+            await safe_send(bot, user.tg_id, "📢 تصل كل إعلانات الكلية أيضاً على غروب الإعلانات العامة:",
+                            reply_markup=kb)
 
 
 async def reject_user(bot: Bot, user: User, reason: str | None, admin_id: int = 0) -> None:

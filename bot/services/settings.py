@@ -16,6 +16,8 @@ DEFAULTS: dict[str, str] = {
     "storage_channel_id": "",
     "dean_group_id": "",
     "announce_channel_id": "",
+    "announce_group_id": "",
+    "announce_group_link": "",
     "backup_channel_id": "",
     "faculty_name": "",
     "last_sync_report": "لم تتم أي مزامنة بعد.",

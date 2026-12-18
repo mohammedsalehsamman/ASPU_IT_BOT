@@ -116,9 +116,8 @@ async def kick(bot: Bot, chat_id: int, user_id: int) -> bool:
     return False
 
 
-async def promote_staff(bot: Bot, chat_id: int, user_id: int, promote: bool = True, role: str | None = None) -> bool:
-    """يرقّي الدكتور/المعيد مشرفاً في غروب مادته، أو يسحب الإشراف. المندوب: حذف وكتم فقط."""
-    full = promote and role != "rep"
+async def promote_staff(bot: Bot, chat_id: int, user_id: int, promote: bool = True) -> bool:
+    """يرقّي الدكتور/المعيد مشرفاً في غروب مادته، أو يسحب الإشراف."""
     try:
         await bot.promote_chat_member(
             chat_id,
@@ -126,8 +125,8 @@ async def promote_staff(bot: Bot, chat_id: int, user_id: int, promote: bool = Tr
             can_manage_chat=promote,
             can_delete_messages=promote,
             can_restrict_members=promote,
-            can_pin_messages=full,
-            can_invite_users=full,
+            can_pin_messages=promote,
+            can_invite_users=promote,
         )
         return True
     except (TelegramBadRequest, TelegramForbiddenError) as e:

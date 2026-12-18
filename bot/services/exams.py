@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import texts
 from bot.context import AppContext
 from bot.db.models import APPROVED, Exam, Subject, User, UserSubject
+from bot.services import feed
 from bot.services.notify import safe_send
 from bot.services.ratelimit import bulk_limiter
 from bot.utils.arabic import normalize, to_ascii_digits
@@ -281,4 +282,18 @@ async def announce_schedule(bot: Bot, ctx: AppContext) -> int:
     """يرسل لكل طالب جدول امتحاناته القادمة."""
     async with ctx.session_maker() as s:
         exams = await upcoming_exams(s, now_local(ctx))
+    if exams:
+        await feed.post(bot, ctx, full_schedule_text(exams))
     return await _send_personal(bot, ctx, exams, "📅 <b>جدول امتحاناتك</b>")
+
+
+def full_schedule_text(exams: list[tuple[Exam, Subject]]) -> str:
+    """الجدول كاملاً لغروب الإعلانات، مرتباً حسب السنة ثم الموعد."""
+    by_year: dict[int | None, list[str]] = {}
+    for exam, subject in exams:
+        by_year.setdefault(subject.year, []).append(exam_line(exam, subject))
+    blocks = [
+        f"🎓 <b>{texts.year_label(year)}</b>\n\n" + "\n\n".join(lines)
+        for year, lines in sorted(by_year.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))
+    ]
+    return "📅 <b>جدول الامتحانات</b>\n\n" + "\n\n".join(blocks)

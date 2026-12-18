@@ -19,7 +19,8 @@ from bot import texts, views
 from bot.callbacks import RegCB
 from bot.context import AppContext
 from bot.db.base import utcnow
-from bot.db.models import APPROVED, BANNED, PENDING, REJECTED, User
+from bot.db.models import APPROVED, BANNED, DEAN_ROLES, PENDING, REJECTED, User
+from bot.handlers.common import menu_for
 from bot.keyboards import btn, chunk, main_menu, markup
 from bot.services import roles, roster
 from bot.services.approval import approve_user
@@ -70,7 +71,8 @@ async def cmd_start(
     if is_admin or (db_user and db_user.status == APPROVED):
         name = html.escape(db_user.full_name.split()[0]) if db_user and db_user.full_name else ""
         await message.answer(
-            f"👋 أهلاً {name}\nاختر من القائمة بالأسفل 👇", reply_markup=main_menu(is_admin)
+            f"👋 أهلاً {name}\nاختر من القائمة بالأسفل 👇",
+            reply_markup=await menu_for(session, message.from_user.id, is_admin),
         )
         await _handle_deep_link(command.args, message, session, ctx, bot, is_admin)
         return
@@ -89,6 +91,19 @@ async def cmd_start(
     await message.answer(text, reply_markup=_begin_kb())
 
 
+def _staff_welcome_hint(role: str) -> str:
+    if role in DEAN_ROLES:
+        return (
+            "كل أدواتك في الأزرار بالأسفل 👇: الإعلانات الرسمية، الشكاوى، الكادر، التقويم الأكاديمي، "
+            "الاستبيانات، والتقارير. (أو الأمر /dean)"
+        )
+    return (
+        "كل أدواتك في الأزرار بالأسفل 👇: رفع المحتوى، الإعلانات، إلغاء المحاضرات، الوظائف والتسليمات.\n"
+        "💡 تستطيع أيضاً إرسال أي ملف هنا مباشرة لنشره في إحدى موادك.\n"
+        "ستظهر موادك فور تعيينها من الإدارة."
+    )
+
+
 async def _redeem_staff_invite(
     message: Message, token: str, session: AsyncSession, ctx: AppContext, bot: Bot
 ) -> None:
@@ -102,20 +117,16 @@ async def _redeem_staff_invite(
         return
     await message.answer(
         f"✅ أهلاً <b>{html.escape(staff.official_name)}</b>\n"
-        f"تم اعتماد حسابك رسمياً بصفة: {roles.ROLE_LABELS[staff.role]}\n\n"
-        "ستصلك مجموعات موادك ولوحة الكادر هنا فور تعيينها من الإدارة.",
-        reply_markup=main_menu(ctx.is_admin(staff.tg_id)),
+        f"تم اعتماد حسابك رسمياً بصفة: {roles.role_label(staff.role)}\n\n"
+        + _staff_welcome_hint(staff.role),
+        reply_markup=main_menu(ctx.is_admin(staff.tg_id), staff.role),
     )
     from bot.main import bot_staff_commands
 
     await bot_staff_commands(bot, staff.tg_id, staff.role)
-    if staff.role in ("doctor", "assistant"):
-        await message.answer("🎓 افتح لوحة رفع المحتوى والإعلانات بالأمر /staff")
-    elif staff.role in ("dean", "head"):
-        await message.answer("🏛 افتح لوحة العمادة بالأمر /dean: الإعلانات، الشكاوى، الكادر، والتقويم.")
     notice = (
         "🆕 <b>انضمام كادر معتمد</b>\n"
-        f"{roles.ROLE_LABELS[staff.role]}: <b>{html.escape(staff.official_name)}</b>\n"
+        f"{roles.role_label(staff.role)}: <b>{html.escape(staff.official_name)}</b>\n"
         f"💬 {user_link(staff.tg_id, staff.official_name, message.from_user.username)}"
     )
     if ctx.dean_group_id and ctx.dean_group_id != ctx.admin_group_id:
@@ -145,12 +156,13 @@ async def _handle_deep_link(
 
 @router.message(Command("cancel"))
 @router.message(F.text == texts.BTN_CANCEL)
-async def cmd_cancel(message: Message, state: FSMContext, db_user: User | None, is_admin: bool) -> None:
+async def cmd_cancel(
+    message: Message, state: FSMContext, db_user: User | None, is_admin: bool, session: AsyncSession
+) -> None:
     await state.clear()
     approved = is_admin or (db_user is not None and db_user.status == APPROVED)
-    await message.answer(
-        texts.CANCELLED, reply_markup=main_menu(is_admin) if approved else ReplyKeyboardRemove()
-    )
+    kb = await menu_for(session, message.from_user.id, is_admin) if approved else ReplyKeyboardRemove()
+    await message.answer(texts.CANCELLED, reply_markup=kb)
 
 
 @router.message(Command("help"))

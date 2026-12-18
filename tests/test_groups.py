@@ -166,7 +166,7 @@ def test_permissions_by_role():
 
 
 async def test_admin_invite_flow_through_buttons(app):
-    await app.feed(callback_update(ADMIN, StaffCB(a="role", v=2)))  # doctor
+    await app.feed(callback_update(ADMIN, StaffCB(a="role", v=list(roles.ROLE_LABELS).index(ROLE_DOCTOR))))
     await app.feed(message_update(ADMIN, "د. سامر العلي"))
     assert any("start=staff_" in t for t in app.session.texts_to(ADMIN))
     async with app.sm() as s:

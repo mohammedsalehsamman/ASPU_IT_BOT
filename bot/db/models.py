@@ -211,11 +211,13 @@ class SupportLink(Base):
 
 # الأدوار الرسمية للكادر
 ROLE_DEAN = "dean"
-ROLE_HEAD = "head"
+ROLE_VICE_DEAN = "vice_dean"
+ROLE_HEAD = "head"  # رئيس الدائرة
 ROLE_DOCTOR = "doctor"
 ROLE_ASSISTANT = "assistant"
-ROLE_REP = "rep"
-STAFF_ROLES = (ROLE_DEAN, ROLE_HEAD, ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP)
+STAFF_ROLES = (ROLE_DEAN, ROLE_VICE_DEAN, ROLE_HEAD, ROLE_DOCTOR, ROLE_ASSISTANT)
+# أدوار العمادة: لوحة /dean والإعلانات الرسمية والشكاوى وإدارة الكادر
+DEAN_ROLES = (ROLE_DEAN, ROLE_VICE_DEAN, ROLE_HEAD)
 
 # حالة غروب المادة
 GROUP_CREATING = "creating"
@@ -224,7 +226,7 @@ GROUP_ARCHIVED = "archived"
 
 
 class Staff(Base):
-    """كادر معتمد رسمياً (عميد، رئيس قسم، دكتور، معيد، مندوب دفعة). يُضاف فقط برابط دعوة."""
+    """كادر معتمد رسمياً (عميد، نائب عميد، رئيس دائرة، دكتور، معيد). يُضاف فقط برابط دعوة."""
 
     __tablename__ = "staff"
 
@@ -350,7 +352,7 @@ ANN_REJECTED = "rejected"
 
 
 class Announcement(Base):
-    """إعلان رسمي: يُكتب ثم يعتمده العميد (أو رئيس القسم) قبل نشره للطلاب."""
+    """إعلان رسمي: يُكتب ثم يعتمده العميد (أو نائبه أو رئيس الدائرة) قبل نشره للطلاب."""
 
     __tablename__ = "announcements"
 
@@ -369,7 +371,7 @@ class Announcement(Base):
 
 
 class Complaint(Base):
-    """شكوى أو مقترح من طالب. «مجهولة» تعني أن الاسم لا يُعرض للعمادة، لكن الرد يصل للطالب."""
+    """شكوى أو مقترح من طالب، تصل للعمادة باسمه. anonymous بقي للشكاوى القديمة فقط (قبل إلغاء الخيار)."""
 
     __tablename__ = "complaints"
 

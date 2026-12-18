@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import texts
 from bot.callbacks import AdmCB, ReqCB, StuCB
+from bot.context import AppContext
 from bot.db.models import (
     APPROVED,
     BANNED,
@@ -30,7 +31,7 @@ from bot.db.models import (
 from bot.handlers.admin.states import AdminStates
 from bot.handlers.common import show
 from bot.keyboards import btn, chunk, markup, pagination_row, short
-from bot.services import groups
+from bot.services import feed, groups
 from bot.utils.arabic import normalize, to_ascii_digits
 from bot.utils.tg import user_link
 
@@ -183,7 +184,9 @@ async def student_set_year(call: CallbackQuery, callback_data: StuCB, session: A
 
 
 @router.callback_query(StuCB.filter(F.a == "ban"))
-async def student_ban(call: CallbackQuery, callback_data: StuCB, session: AsyncSession, bot: Bot) -> None:
+async def student_ban(
+    call: CallbackQuery, callback_data: StuCB, session: AsyncSession, bot: Bot, ctx: AppContext
+) -> None:
     user = await session.get(User, callback_data.uid)
     if user is None:
         await call.answer()
@@ -201,6 +204,7 @@ async def student_ban(call: CallbackQuery, callback_data: StuCB, session: AsyncS
     await session.commit()
     if user.status == BANNED:
         await groups.kick_everywhere(bot, session, user.tg_id)
+        await feed.remove(bot, ctx, user.tg_id)
     audit.info("admin %s: user %s is now %s", call.from_user.id, user.tg_id, user.status)
     await call.answer(note)
     await show(call, *await _card(session, user))
@@ -231,11 +235,14 @@ async def student_delete_confirm(call: CallbackQuery, callback_data: StuCB) -> N
 
 
 @router.callback_query(StuCB.filter(F.a == "delyes"))
-async def student_delete(call: CallbackQuery, callback_data: StuCB, session: AsyncSession, bot: Bot) -> None:
+async def student_delete(
+    call: CallbackQuery, callback_data: StuCB, session: AsyncSession, bot: Bot, ctx: AppContext
+) -> None:
     if callback_data.uid == call.from_user.id:
         await call.answer("لا يمكنك حذف نفسك 🙂", show_alert=True)
         return
     await groups.kick_everywhere(bot, session, callback_data.uid)
+    await feed.remove(bot, ctx, callback_data.uid)
     await session.execute(delete(Favorite).where(Favorite.user_id == callback_data.uid))
     await session.execute(delete(User).where(User.tg_id == callback_data.uid))
     await session.commit()

@@ -28,7 +28,7 @@ from sqlalchemy import func, select
 from bot.config import Config
 from bot.context import AppContext
 from bot.db.base import init_db, make_engine, make_session_maker
-from bot.db.models import Subject
+from bot.db.models import DEAN_ROLES, Subject
 from bot.drive.client import DriveClient
 from bot.drive.sync import SyncService
 from bot.handlers import (
@@ -44,6 +44,7 @@ from bot.handlers import (
     official,
     registration,
     staff,
+    staff_menu,
     timetable,
     user_extra,
 )
@@ -130,6 +131,7 @@ def build_dispatcher(ctx: AppContext, throttle_rate: float | None = 0.4, burst: 
         coursework.student_router,
         official.student_router,  # الزر نصي: قبل البحث النصي
         staff.student_router,  # قبل user_extra: ردود المراسلة لا يلتقطها البحث النصي
+        staff_menu.router,  # أزرار الدكتور نصوص: قبل البحث النصي (يطابق النص قبل أي استعلام)
         user_extra.router,
         inline.router,
         staff.router,
@@ -174,7 +176,7 @@ async def start_userbot(cfg: Config):
 
 
 async def set_staff_commands(bot: Bot, ctx: AppContext) -> None:
-    """/staff للدكتور والمعيد، و/dean للعميد ورئيس القسم، في قائمة أوامرهم فقط."""
+    """/staff للدكتور والمعيد، و/dean للعميد ونائبه ورئيس الدائرة، في قائمة أوامرهم فقط."""
     from sqlalchemy import select as _select
 
     from bot.db.models import Staff
@@ -188,8 +190,7 @@ async def set_staff_commands(bot: Bot, ctx: AppContext) -> None:
 STAFF_COMMANDS = {
     "doctor": ("staff", "لوحة الكادر"),
     "assistant": ("staff", "لوحة الكادر"),
-    "dean": ("dean", "لوحة العمادة"),
-    "head": ("dean", "لوحة العمادة"),
+    **{role: ("dean", "لوحة العمادة") for role in DEAN_ROLES},
 }
 
 

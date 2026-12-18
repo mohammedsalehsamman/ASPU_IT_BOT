@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import texts
 from bot.context import AppContext
 from bot.db.models import APPROVED, CalendarEvent, User
+from bot.services import feed
 from bot.services.exams import now_local, parse_date
 from bot.services.notify import safe_send
 from bot.services.ratelimit import bulk_limiter
@@ -165,6 +166,8 @@ async def announce_calendar(bot: Bot, ctx: AppContext) -> int:
         events = await upcoming(s, today, all_years=True)
     if not events:
         return 0
+    await feed.post(bot, ctx, f"📆 <b>التقويم الأكاديمي — {html.escape(ctx.faculty_name)}</b>\n\n"
+                    + "\n\n".join(event_line(e, today, show_scope=True) for e in events))
     sent = 0
     for uid, year in users:
         mine = [e for e in events if e.year is None or e.year == year]

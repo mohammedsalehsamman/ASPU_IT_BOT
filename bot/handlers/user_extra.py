@@ -20,8 +20,9 @@ from bot.callbacks import AccCB
 from bot.context import AppContext
 from bot.db.models import DownloadLog, Favorite, SupportLink, User
 from bot.filters import IsApproved
-from bot.handlers.common import show
-from bot.keyboards import btn, main_menu, markup
+from bot.handlers.common import menu_for, show
+from bot.keyboards import btn, markup
+from bot.services import feed
 from bot.services.notify import admin_targets
 from bot.utils.tg import user_link
 
@@ -54,7 +55,7 @@ async def search_prompt(message: Message) -> None:
 # ---------- حسابي ----------
 
 
-async def _account_view(session: AsyncSession, user: User):
+async def _account_view(session: AsyncSession, user: User, ctx: AppContext):
     downloads = await session.scalar(
         select(func.count()).select_from(DownloadLog).where(DownloadLog.user_id == user.tg_id)
     )
@@ -70,28 +71,28 @@ async def _account_view(session: AsyncSession, user: User):
         f"📥 التحميلات: {downloads or 0} • ⭐ المفضلة: {favs or 0}\n\n"
         "لتغيير السنة تواصل مع الإدارة."
     )
-    kb = markup(
-        [[btn(("🔔 الإشعارات: مفعّلة" if user.notify_new_files else "🔕 الإشعارات: متوقفة"), AccCB(a="notify"))]]
-    )
-    return text, kb
+    rows = [[btn(("🔔 الإشعارات: مفعّلة" if user.notify_new_files else "🔕 الإشعارات: متوقفة"), AccCB(a="notify"))]]
+    if (join := feed.join_markup(ctx)) is not None:
+        rows += join.inline_keyboard
+    return text, markup(rows)
 
 
 @router.message(F.text == texts.BTN_ACCOUNT)
-async def account(message: Message, session: AsyncSession, db_user: User | None) -> None:
+async def account(message: Message, session: AsyncSession, db_user: User | None, ctx: AppContext) -> None:
     if db_user is None:
         return
-    text, kb = await _account_view(session, db_user)
+    text, kb = await _account_view(session, db_user, ctx)
     await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(AccCB.filter(F.a == "notify"))
-async def toggle_notify(call: CallbackQuery, session: AsyncSession, db_user: User | None) -> None:
+async def toggle_notify(call: CallbackQuery, session: AsyncSession, db_user: User | None, ctx: AppContext) -> None:
     if db_user is None:
         await call.answer()
         return
     db_user.notify_new_files = not db_user.notify_new_files
     await session.commit()
-    await show(call, *await _account_view(session, db_user))
+    await show(call, *await _account_view(session, db_user, ctx))
 
 
 # ---------- التواصل مع الإدارة ----------
@@ -127,8 +128,9 @@ async def support_send(
     is_admin: bool,
 ) -> None:
     await state.clear()
+    menu = await menu_for(session, message.from_user.id, is_admin)
     if _support_wait(message.from_user.id, is_admin):
-        await message.answer(texts.SUPPORT_COOLDOWN, reply_markup=main_menu(is_admin))
+        await message.answer(texts.SUPPORT_COOLDOWN, reply_markup=menu)
         return
     _last_support[message.from_user.id] = time.monotonic()
     full_name = db_user.full_name if db_user else message.from_user.full_name
@@ -150,9 +152,9 @@ async def support_send(
             continue
     await session.commit()
     if delivered:
-        await message.answer("✅ وصلت رسالتك للإدارة، سيصلك الرد هنا.", reply_markup=main_menu(is_admin))
+        await message.answer("✅ وصلت رسالتك للإدارة، سيصلك الرد هنا.", reply_markup=menu)
     else:
-        await message.answer("⚠️ تعذر إيصال الرسالة حالياً، حاول لاحقاً.", reply_markup=main_menu(is_admin))
+        await message.answer("⚠️ تعذر إيصال الرسالة حالياً، حاول لاحقاً.", reply_markup=menu)
 
 
 # ---------- البحث النصي (آخر معالج للرسائل النصية) ----------

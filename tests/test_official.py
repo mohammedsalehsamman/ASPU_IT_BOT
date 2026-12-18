@@ -235,30 +235,33 @@ def group_reply(chat_id: int, from_uid: int, reply_to_message_id: int, text: str
     )
 
 
-async def _complain(app, uid, anonymous: bool, text="المكيفات في القاعة 3 معطلة"):
+async def _complain(app, uid, text="المكيفات في القاعة 3 معطلة"):
     await app.feed(message_update(uid, texts.BTN_COMPLAINT))
-    await app.feed(callback_update(uid, OffCB(a="cp", v=int(anonymous))))
     await app.feed(message_update(uid, text))
 
 
 async def test_named_complaint_shows_name_to_deanery(app):
     await app.ctx.settings.set("dean_group_id", DEAN_GROUP)
     await _student(app, S1, 4, name="سارة محمد علي")
-    await _complain(app, S1, anonymous=False)
+    await _complain(app, S1)
     got = [t for t in texts_to(app, DEAN_GROUP) if "شكوى / مقترح" in t]
     assert len(got) == 1 and "سارة محمد علي" in got[0] and "المكيفات" in got[0]
     assert any("وصلت شكواك" in t for t in texts_to(app, S1))
 
 
-async def test_anonymous_complaint_hides_name_but_reply_still_arrives(app):
+async def test_complaint_has_no_anonymous_option_and_carries_name_and_id(app):
     await app.ctx.settings.set("dean_group_id", DEAN_GROUP)
     await _staff(app, DEAN, "dean", "أ.د. عميد")
     await _student(app, S1, 4, name="سارة محمد علي")
-    await _complain(app, S1, anonymous=True)
+    await app.feed(message_update(S1, texts.BTN_COMPLAINT))
+    prompt = texts_to(app, S1)[-1]
+    assert "باسمك ورقمك الجامعي" in prompt and "مجهول" not in " ".join(app.session.last_markup_labels() or [])
+    await app.feed(message_update(S1, "المكيفات في القاعة 3 معطلة"))
     got = next(t for t in texts_to(app, DEAN_GROUP) if "شكوى / مقترح" in t)
-    assert "سارة" not in got and "مجهول" in got
+    assert "سارة محمد علي" in got and str(S1) in got and "مجهول" not in got  # الرقم الجامعي = S1 في _student
     async with app.sm() as s:
         c = await s.scalar(select(Complaint))
+        assert c.anonymous is False
     await app.feed(group_reply(DEAN_GROUP, DEAN, c.review_message_id, "سنصلح المكيفات هذا الأسبوع"))
     assert any("سنصلح المكيفات" in t for t in texts_to(app, S1))
     async with app.sm() as s:
@@ -266,11 +269,23 @@ async def test_anonymous_complaint_hides_name_but_reply_still_arrives(app):
         assert c.status == "answered" and c.reply
 
 
+async def test_old_anonymous_button_now_files_complaint_with_name(app):
+    """زر «🕶 مجهولة» في رسائل قديمة لا يجعل الشكوى مجهولة بعد الآن."""
+    await app.ctx.settings.set("dean_group_id", DEAN_GROUP)
+    await _student(app, S1, 4, name="سارة محمد علي")
+    await app.feed(callback_update(S1, OffCB(a="cp", v=1)))
+    await app.feed(message_update(S1, "المكيفات في القاعة 3 معطلة"))
+    got = next(t for t in texts_to(app, DEAN_GROUP) if "شكوى / مقترح" in t)
+    assert "سارة محمد علي" in got and "مجهول" not in got
+    async with app.sm() as s:
+        assert (await s.scalar(select(Complaint))).anonymous is False
+
+
 async def test_unauthorized_reply_to_complaint_is_ignored(app):
     await app.ctx.settings.set("dean_group_id", DEAN_GROUP)
     await _student(app, S1, 4)
     await _student(app, S2, 1)
-    await _complain(app, S1, anonymous=False)
+    await _complain(app, S1)
     async with app.sm() as s:
         c = await s.scalar(select(Complaint))
     await app.feed(group_reply(DEAN_GROUP, S2, c.review_message_id, "رد من طالب"))
@@ -281,7 +296,7 @@ async def test_unauthorized_reply_to_complaint_is_ignored(app):
 
 async def test_admin_can_answer_complaints_only_without_dean_group(app):
     await _student(app, S1, 4)
-    await _complain(app, S1, anonymous=False)  # لا مجموعة عمادة: تصل للأدمن
+    await _complain(app, S1)  # لا مجموعة عمادة: تصل للأدمن
     async with app.sm() as s:
         c = await s.scalar(select(Complaint))
     assert c.review_chat_id == ADMIN
@@ -292,7 +307,7 @@ async def test_admin_can_answer_complaints_only_without_dean_group(app):
 async def test_complaint_daily_limit(app):
     await _student(app, S1, 4)
     for i in range(3):
-        await _complain(app, S1, anonymous=False, text=f"شكوى رقم {i} بتفاصيل")
+        await _complain(app, S1, text=f"شكوى رقم {i} بتفاصيل")
     await app.feed(message_update(S1, texts.BTN_COMPLAINT))
     await app.feed(callback_update(S1, OffCB(a="cp", v=0)))
     assert any("الحد اليومي" in a for a in app.session.alerts())
@@ -313,7 +328,7 @@ async def test_unapproved_cannot_file_complaint(app):
 
 async def test_complaint_html_is_escaped(app):
     await _student(app, S1, 4)
-    await _complain(app, S1, anonymous=False, text="<b>سيء</b> جداً")
+    await _complain(app, S1, text="<b>سيء</b> جداً")
     assert any("&lt;b&gt;سيء&lt;/b&gt;" in t for t in texts_to(app, ADMIN))
 
 
@@ -330,7 +345,7 @@ async def test_dean_report_content_and_delivery(app):
         s.add(CourseMaterial(subject_id=subj.id, uploader_id=DOCTOR, title="t", tg_file_id="F"))
         await s.commit()
     await _student(app, S1, 4, subject=subj)
-    await _complain(app, S1, anonymous=True)
+    await _complain(app, S1)
     report = await reports.build_dean_report(app.ctx)
     assert "د. أحمد الخطيب: رفع 1 ملف" in report
     assert "لم يرفعوا محتوى" in report and "د. سامر العلي" in report

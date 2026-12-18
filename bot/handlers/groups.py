@@ -20,7 +20,7 @@ from bot.db.models import VISIBLE_SUBJECT, Staff, Subject, SubjectStaff, User
 from bot.filters import IsAdmin
 from bot.handlers.common import show
 from bot.keyboards import btn, chunk, markup, short
-from bot.services import groups, moderation
+from bot.services import feed, groups, moderation
 from bot.services.notify import safe_send
 from bot.services.roles import GROUP_ADMIN_ROLES
 
@@ -40,6 +40,9 @@ _MEMBER_STATUSES = {
 
 @router.chat_join_request()
 async def on_join_request(event: ChatJoinRequest, bot: Bot, session: AsyncSession, ctx: AppContext) -> None:
+    if ctx.announce_group_id and event.chat.id == ctx.announce_group_id:
+        await _feed_join(event, bot, session, ctx)
+        return
     group = await groups.group_by_chat(session, event.chat.id)
     if group is None:
         return  # مجموعة لا يديرها البوت
@@ -61,7 +64,21 @@ async def on_join_request(event: ChatJoinRequest, bot: Bot, session: AsyncSessio
     await session.commit()
     staff = await session.get(Staff, user_id)
     if staff and staff.role in GROUP_ADMIN_ROLES and await session.get(SubjectStaff, (group.subject_id, user_id)):
-        await groups.promote_staff(bot, event.chat.id, user_id, role=staff.role)
+        await groups.promote_staff(bot, event.chat.id, user_id)
+
+
+async def _feed_join(event: ChatJoinRequest, bot: Bot, session: AsyncSession, ctx: AppContext) -> None:
+    """غروب الإعلانات العامة: يدخله المقبول في البوت فقط."""
+    user_id = event.from_user.id
+    try:
+        if await feed.may_join(session, ctx, user_id):
+            await bot.approve_chat_join_request(event.chat.id, user_id)
+            return
+        await bot.decline_chat_join_request(event.chat.id, user_id)
+    except TelegramBadRequest as e:  # الطلب قد يكون سُحب
+        log.info("join request %s in announce group: %s", user_id, e)
+        return
+    await safe_send(bot, event.user_chat_id, f"⚠️ لم يُقبل طلب انضمامك.\n{feed.NOT_ALLOWED}")
 
 
 # ---------- تتبع العضوية ----------

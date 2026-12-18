@@ -75,7 +75,7 @@ def detect_violation(message: Message, ctx: AppContext) -> str | None:
 
 
 async def is_exempt(session: AsyncSession, ctx: AppContext, group: CourseGroup, user_id: int) -> bool:
-    """الأدمن وكادر المادة (دكتور، معيد، مندوب) لا تُطبَّق عليهم القيود ولا يُحذَّرون."""
+    """الأدمن وكادر المادة (دكتور، معيد) لا تُطبَّق عليهم القيود ولا يُحذَّرون."""
     if ctx.is_admin(user_id, await session.get(User, user_id)):
         return True
     return await session.get(SubjectStaff, (group.subject_id, user_id)) is not None

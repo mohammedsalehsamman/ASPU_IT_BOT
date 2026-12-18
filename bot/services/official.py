@@ -30,7 +30,7 @@ from bot.db.models import (
     UserSubject,
 )
 from bot.keyboards import btn, markup
-from bot.services import roles
+from bot.services import feed, roles
 from bot.services.notify import admin_targets, safe_send
 from bot.services.ratelimit import bulk_limiter
 
@@ -55,7 +55,7 @@ async def can_write(ctx: AppContext, session: AsyncSession, user_id: int) -> boo
 
 
 async def can_review(ctx: AppContext, session: AsyncSession, user_id: int, chat_id: int) -> bool:
-    """من يعتمد الإعلانات ويرد على الشكاوى: العميد ورئيس القسم. الأدمن فقط إذا لم تُضبط مجموعة عمادة."""
+    """من يعتمد الإعلانات ويرد على الشكاوى: العميد ونائبه ورئيس الدائرة. الأدمن فقط إذا لم تُضبط مجموعة عمادة."""
     role = await role_of(session, user_id)
     if roles.has_perm(role, "announce.approve"):
         return True
@@ -136,6 +136,7 @@ async def _deliver(bot: Bot, ctx: AppContext, ann_id: int, text: str, ids: list[
             sent += 1
     if ctx.announce_channel_id:
         await safe_send(bot, ctx.announce_channel_id, text)
+    await feed.post(bot, ctx, text)
     async with ctx.session_maker() as s:
         ann = await s.get(Announcement, ann_id)
         if ann:
@@ -163,13 +164,18 @@ async def complaints_today(session: AsyncSession, user_id: int) -> int:
     ) or 0
 
 
-async def file_complaint(
-    bot: Bot, ctx: AppContext, session: AsyncSession, user: User, text: str, anonymous: bool
-) -> Complaint | None:
-    c = Complaint(user_id=user.tg_id, anonymous=anonymous, text=text)
+def complainant_line(user: User | None) -> str:
+    """الشكاوى تصل للعمادة باسم الطالب حصراً: الاسم والرقم الجامعي والسنة."""
+    if user is None:
+        return "👤 —"
+    return f"👤 {html.escape(user.full_name)} • 🆔 {html.escape(user.university_id)} • {texts.year_label(user.year)}"
+
+
+async def file_complaint(bot: Bot, ctx: AppContext, session: AsyncSession, user: User, text: str) -> Complaint | None:
+    c = Complaint(user_id=user.tg_id, text=text)
     session.add(c)
     await session.flush()
-    who = "🕶 مجهول" if anonymous else f"👤 {html.escape(user.full_name)} • {texts.year_label(user.year)}"
+    who = complainant_line(user)
     body = (
         f"📮 <b>شكوى / مقترح</b> #{c.id}\n{who}\n\n{html.escape(text)}\n\n"
         "↩️ ردّ (Reply) على هذه الرسالة ليصل الرد للطالب."

@@ -1,4 +1,4 @@
-"""حماية الغروبات، أوامر المشرفين، المندوب، أرشفة الفصل، والوضع الليلي."""
+"""حماية الغروبات، أوامر المشرفين، صلاحيات الدكتور والمعيد، أرشفة الفصل، والوضع الليلي."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ from tests.fakes import build_app, callback_update, message_update, tg_user
 
 ADMIN = 1000
 STUDENT, STUDENT2 = 2000, 2001
-DOCTOR, REP = 4000, 4100
+DOCTOR, ASSISTANT = 4000, 4100
 GROUP = -1001234567890
 OTHER_GROUP = -1005555
 _ids = itertools.count(120_000)
@@ -66,7 +66,7 @@ async def _setup(app):
         for uid in (STUDENT, STUDENT2):
             s.add(User(tg_id=uid, full_name=f"طالب {uid}", university_id=str(uid), year=4, status=APPROVED))
             s.add(UserSubject(user_id=uid, subject_id=subj.id))
-        for uid, role in ((DOCTOR, "doctor"), (REP, "rep")):
+        for uid, role in ((DOCTOR, "doctor"), (ASSISTANT, "assistant")):
             inv = await roles.create_invite(s, role, f"اسم {role}", ADMIN)
             await roles.redeem_invite(s, inv.token, uid, f"u{uid}", role)
             await roles.toggle_subject(s, uid, subj.id)
@@ -136,7 +136,7 @@ async def test_warnings_are_per_user(app):
 
 async def test_staff_rep_and_admin_are_exempt(app):
     await _setup(app)
-    for uid in (DOCTOR, REP, ADMIN):
+    for uid in (DOCTOR, ASSISTANT, ADMIN):
         await app.feed(link_text(uid))
     assert not calls(app, DeleteMessage)
     async with app.sm() as s:
@@ -191,7 +191,7 @@ async def test_staff_warn_mute_unmute_kick_by_reply(app):
         await s.commit()
     await app.feed(group_update(DOCTOR, "/warn", command=True, reply_to=STUDENT))
     assert any("(1/3)" in t for t in texts_to(app, GROUP))
-    await app.feed(group_update(REP, "/mute 2", command=True, reply_to=STUDENT))
+    await app.feed(group_update(ASSISTANT, "/mute 2", command=True, reply_to=STUDENT))
     mute = calls(app, RestrictChatMember)[-1]
     assert mute.user_id == STUDENT and mute.until_date == timedelta(hours=2)
     await app.feed(group_update(DOCTOR, "/unmute", command=True, reply_to=STUDENT))
@@ -214,7 +214,7 @@ async def test_students_cannot_use_moderation_commands(app):
 
 async def test_cannot_moderate_staff_or_admins(app):
     await _setup(app)
-    await app.feed(group_update(REP, "/kick", command=True, reply_to=DOCTOR))
+    await app.feed(group_update(ASSISTANT, "/kick", command=True, reply_to=DOCTOR))
     await app.feed(group_update(DOCTOR, "/mute", command=True, reply_to=ADMIN))
     assert not calls(app, BanChatMember) and not calls(app, RestrictChatMember)
     assert any("المشرفين" in t for t in texts_to(app, GROUP))
@@ -237,30 +237,31 @@ async def test_moderator_of_another_subject_has_no_power_here(app):
     assert not calls(app, BanChatMember)
 
 
-# ---------- المندوب ----------
+# ---------- الدكتور والمعيد مشرفان ----------
 
 
-async def test_rep_gets_limited_admin_rights_doctor_gets_full(app):
+async def test_assistant_and_doctor_both_get_full_group_admin_rights(app):
     subj = await _setup(app)
     async with app.sm() as s:  # أعد التعيين عبر الأزرار ليُرقّى
-        for uid in (DOCTOR, REP):
+        for uid in (DOCTOR, ASSISTANT):
             await roles.toggle_subject(s, uid, subj.id)
-    await app.feed(callback_update(ADMIN, StaffCB(a="tg", id=REP, v=subj.id)))
+    await app.feed(callback_update(ADMIN, StaffCB(a="tg", id=ASSISTANT, v=subj.id)))
     await app.feed(callback_update(ADMIN, StaffCB(a="tg", id=DOCTOR, v=subj.id)))
-    rep_call, doc_call = calls(app, PromoteChatMember)
-    assert rep_call.user_id == REP and rep_call.can_delete_messages and rep_call.can_restrict_members
-    assert not rep_call.can_pin_messages and not rep_call.can_invite_users
-    assert doc_call.user_id == DOCTOR and doc_call.can_pin_messages and doc_call.can_invite_users
+    asst_call, doc_call = calls(app, PromoteChatMember)
+    assert asst_call.user_id == ASSISTANT and doc_call.user_id == DOCTOR
+    for c in (asst_call, doc_call):
+        assert c.can_delete_messages and c.can_restrict_members and c.can_pin_messages and c.can_invite_users
 
 
-async def test_rep_join_request_is_approved_and_limited_promotion(app):
+async def test_assistant_join_request_is_approved_and_promoted(app):
     await _setup(app)
     n = next(_ids)
     await app.feed(Update(update_id=n, chat_join_request=ChatJoinRequest(
-        chat=Chat(id=GROUP, type="supergroup", title="g"), from_user=tg_user(REP), user_chat_id=REP, date=datetime.now())))
+        chat=Chat(id=GROUP, type="supergroup", title="g"), from_user=tg_user(ASSISTANT), user_chat_id=ASSISTANT,
+        date=datetime.now())))
     assert len(calls(app, ApproveChatJoinRequest)) == 1
     promote = calls(app, PromoteChatMember)[0]
-    assert promote.can_delete_messages and not promote.can_pin_messages
+    assert promote.user_id == ASSISTANT and promote.can_delete_messages and promote.can_pin_messages
 
 
 # ---------- الأرشفة ----------

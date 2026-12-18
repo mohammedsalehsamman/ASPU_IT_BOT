@@ -1,6 +1,6 @@
 """🏛 لوحة العمادة (/dean): إعلانات، شكاوى، استبيانات، تقارير، الكادر، والتقويم الأكاديمي.
 
-للعميد ورئيس القسم، وللأدمن أيضاً. كل زر يعيد استخدام المسارات الموجودة (announce، survey، StaffCB)
+للعميد ونائبه ورئيس الدائرة، وللأدمن أيضاً. كل زر يعيد استخدام المسارات الموجودة (announce، survey، StaffCB)
 حتى تبقى قواعد الصلاحيات في مكان واحد.
 """
 
@@ -41,7 +41,9 @@ from bot.services.reports import build_dean_report
 audit = logging.getLogger("audit")
 
 router = Router(name="dean")
-router.message.filter(F.chat.type == ChatType.PRIVATE, CanManage(commands=("dean",)))
+router.message.filter(
+    F.chat.type == ChatType.PRIVATE, CanManage(commands=("dean",), texts=texts.DEAN_BUTTONS)
+)
 router.callback_query.filter(CanManage(DeanCB.__prefix__, CalCB.__prefix__))
 
 MAX_LISTED = 20
@@ -121,24 +123,30 @@ async def dean_report(call: CallbackQuery, ctx: AppContext) -> None:
 
 
 async def _may_answer(call_or_msg, session: AsyncSession, ctx: AppContext) -> bool:
-    """نفس قاعدة الرد في مجموعة العمادة: العميد ورئيس القسم، والأدمن فقط بلا مجموعة عمادة."""
+    """نفس قاعدة الرد في مجموعة العمادة: العميد ونائبه ورئيس الدائرة، والأدمن فقط بلا مجموعة عمادة."""
     return await official.can_review(ctx, session, call_or_msg.from_user.id, 0)
+
+
+NO_REVIEW = "⛔ الرد على الشكاوى للعميد ونائبه ورئيس الدائرة."
+
+
+async def _complaints_view(session: AsyncSession):
+    items = (await session.scalars(
+        select(Complaint).where(Complaint.status == "open").order_by(Complaint.created_at).limit(MAX_LISTED)
+    )).all()
+    if not items:
+        return "📮 لا توجد شكاوى مفتوحة 👌", markup([_home_btn()])
+    rows = [[btn(short(f"#{c.id} {' '.join(c.text.split())}", 45), DeanCB(a="c", id=c.id))] for c in items]
+    rows.append(_home_btn())
+    return "📮 <b>الشكاوى المفتوحة</b> (الأقدم أولاً):", markup(rows)
 
 
 @router.callback_query(DeanCB.filter(F.a == "cmp"))
 async def complaints_list(call: CallbackQuery, session: AsyncSession, ctx: AppContext) -> None:
     if not await _may_answer(call, session, ctx):
-        await call.answer("⛔ الرد على الشكاوى للعميد ورئيس القسم.", show_alert=True)
+        await call.answer(NO_REVIEW, show_alert=True)
         return
-    items = (await session.scalars(
-        select(Complaint).where(Complaint.status == "open").order_by(Complaint.created_at).limit(MAX_LISTED)
-    )).all()
-    if not items:
-        await show(call, "📮 لا توجد شكاوى مفتوحة 👌", markup([_home_btn()]))
-        return
-    rows = [[btn(short(f"#{c.id} {' '.join(c.text.split())}", 45), DeanCB(a="c", id=c.id))] for c in items]
-    rows.append(_home_btn())
-    await show(call, "📮 <b>الشكاوى المفتوحة</b> (الأقدم أولاً):", markup(rows))
+    await show(call, *await _complaints_view(session))
 
 
 @router.callback_query(DeanCB.filter(F.a == "c"))
@@ -150,11 +158,8 @@ async def complaint_view(call: CallbackQuery, callback_data: DeanCB, session: As
     if c is None:
         await call.answer("⚠️ غير موجودة.", show_alert=True)
         return
-    if c.anonymous:
-        who = "🕶 مجهول"
-    else:
-        user = await session.get(User, c.user_id)
-        who = f"👤 {html.escape(user.full_name)} • {texts.year_label(user.year)}" if user else "👤 —"
+    # شكاوى قديمة أُرسلت «مجهولة» قبل إلغاء الخيار تبقى كما وُعد أصحابها
+    who = "🕶 مجهول" if c.anonymous else official.complainant_line(await session.get(User, c.user_id))
     status = "✅ تم الرد" if c.status == "answered" else "⏳ مفتوحة"
     text = f"📮 <b>شكوى / مقترح #{c.id}</b> • {status}\n{who}\n🕒 {c.created_at:%Y-%m-%d}\n\n{html.escape(c.text)}"
     if c.reply:
@@ -318,3 +323,59 @@ async def calendar_announce(call: CallbackQuery, ctx: AppContext, bot: Bot) -> N
 @router.message(StateFilter(DeanStates.complaint_reply, DeanStates.event_text))
 async def text_expected(message: Message) -> None:
     await message.answer("⚠️ أرسل نصاً. /cancel للإلغاء")
+
+
+# ---------- أزرار لوحة المفاتيح الثابتة (العميد ونائبه ورئيس الدائرة) ----------
+# نفس شاشات اللوحة، لكن كرسالة جديدة. فلتر الراوتر يسمح بنصوص هذه الأزرار فقط.
+
+
+@router.message(F.text == texts.BTN_D_ANNOUNCE)
+async def kb_announce(message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext) -> None:
+    await state.clear()
+    if not await official.can_write(ctx, session, message.from_user.id):
+        await message.answer("⛔ غير مصرح.")
+        return
+    text, kb = announce_start_view()
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_D_COMPLAINTS)
+async def kb_complaints(message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext) -> None:
+    await state.clear()
+    if not await _may_answer(message, session, ctx):
+        await message.answer(NO_REVIEW)
+        return
+    text, kb = await _complaints_view(session)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_D_STAFF)
+async def kb_staff(
+    message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext, is_admin: bool
+) -> None:
+    from bot.handlers.admin.staff import _menu_view
+
+    await state.clear()
+    text, kb = await _menu_view(session, ctx, is_admin=is_admin)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_D_CALENDAR)
+async def kb_calendar(message: Message, state: FSMContext, session: AsyncSession, ctx: AppContext) -> None:
+    await state.clear()
+    text, kb = await _calendar_view(session, ctx)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_D_SURVEYS)
+async def kb_surveys(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    text, kb = survey_menu_view()
+    kb.inline_keyboard.append(_home_btn())
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == texts.BTN_D_REPORT)
+async def kb_report(message: Message, state: FSMContext, ctx: AppContext) -> None:
+    await state.clear()
+    await message.answer(await build_dean_report(ctx))

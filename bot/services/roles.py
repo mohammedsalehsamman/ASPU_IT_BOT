@@ -13,11 +13,12 @@ from bot.db.base import utcnow
 from bot.db.models import (
     APPROVED,
     BANNED,
+    DEAN_ROLES,
     ROLE_ASSISTANT,
     ROLE_DEAN,
     ROLE_DOCTOR,
     ROLE_HEAD,
-    ROLE_REP,
+    ROLE_VICE_DEAN,
     STAFF_ROLES,
     Staff,
     StaffInvite,
@@ -30,28 +31,36 @@ log = logging.getLogger("audit")
 INVITE_TTL_HOURS = 72
 
 ROLE_LABELS = {
-    ROLE_DEAN: "🏛 عميد / نائب العميد",
-    ROLE_HEAD: "🎖 رئيس قسم",
+    ROLE_DEAN: "🏛 عميد الكلية",
+    ROLE_VICE_DEAN: "🏛 نائب العميد",
+    ROLE_HEAD: "🎖 رئيس الدائرة",
     ROLE_DOCTOR: "🎓 دكتور",
     ROLE_ASSISTANT: "🧑‍🏫 معيد / مشرف عملي",
-    ROLE_REP: "🙋 مندوب دفعة",
 }
 
+
+def role_label(role: str | None) -> str:
+    """تسمية الدور، وتسمية عامة لأي دور قديم لم يعد مستخدماً."""
+    return ROLE_LABELS.get(role or "", "👤 كادر")
+
+
+_DEAN_PERMS = frozenset({"staff.manage", "announce.write", "announce.approve", "reports.view", "survey.manage"})
+_TEACHER_PERMS = frozenset({"material.upload", "subject.announce", "assignment.manage", "student.contact"})
+
 # الصلاحيات الممنوحة لكل دور. الأدمن (فريق البوت) يملك كل شيء ولا يظهر هنا.
+# العميد ونائبه ورئيس الدائرة بنفس الصلاحيات. أي دور غير موجود هنا بلا صلاحيات.
 PERMS: dict[str, frozenset[str]] = {
-    ROLE_DEAN: frozenset({"staff.manage", "announce.write", "announce.approve", "reports.view", "survey.manage"}),
-    ROLE_HEAD: frozenset({"staff.manage", "announce.write", "announce.approve", "reports.view", "survey.manage"}),
-    ROLE_DOCTOR: frozenset({"material.upload", "subject.announce", "assignment.manage", "student.contact"}),
-    ROLE_ASSISTANT: frozenset({"material.upload", "subject.announce", "assignment.manage", "student.contact"}),
-    ROLE_REP: frozenset(),
+    **{role: _DEAN_PERMS for role in DEAN_ROLES},
+    ROLE_DOCTOR: _TEACHER_PERMS,
+    ROLE_ASSISTANT: _TEACHER_PERMS,
 }
 
 # الأدوار التي تُرقّى مشرفة داخل غروب المادة المعيّنة لها
-GROUP_ADMIN_ROLES = frozenset({ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP})
+GROUP_ADMIN_ROLES = frozenset({ROLE_DOCTOR, ROLE_ASSISTANT})
 
 
-# ما يستطيع العميد ورئيس القسم دعوته وإدارته. أدوار العمادة نفسها يديرها الأدمن فقط.
-MANAGER_ROLES = (ROLE_DOCTOR, ROLE_ASSISTANT, ROLE_REP)
+# ما تستطيع أدوار العمادة دعوته وإدارته. أدوار العمادة نفسها يديرها الأدمن فقط.
+MANAGER_ROLES = (ROLE_DOCTOR, ROLE_ASSISTANT)
 
 
 def can_manage_role(target_role: str, *, is_admin: bool) -> bool:

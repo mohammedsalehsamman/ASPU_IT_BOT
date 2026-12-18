@@ -12,16 +12,39 @@ from aiogram.types import (
 
 from bot import texts
 from bot.callbacks import FileCB, NavCB
+from bot.db.models import DEAN_ROLES, ROLE_ASSISTANT, ROLE_DOCTOR
+
+_STUDENT_ROWS = (
+    (texts.BTN_MY, texts.BTN_SUBJECTS),
+    (texts.BTN_TIMETABLE, texts.BTN_EXAMS),
+    (texts.BTN_SEARCH, texts.BTN_LATEST),
+    (texts.BTN_FAVS, texts.BTN_ACCOUNT),
+    (texts.BTN_SUPPORT, texts.BTN_COMPLAINT),
+)
+_TEACHER_ROWS = (
+    (texts.BTN_T_SUBJECTS, texts.BTN_T_UPLOAD),
+    (texts.BTN_T_ANNOUNCE, texts.BTN_T_CANCEL),
+    (texts.BTN_T_HW, texts.BTN_T_SUBMISSIONS),
+    (texts.BTN_TIMETABLE, texts.BTN_T_CONTACT),
+    (texts.BTN_SUBJECTS, texts.BTN_SEARCH, texts.BTN_SUPPORT),
+)
+_DEAN_ROWS = (
+    (texts.BTN_D_ANNOUNCE, texts.BTN_D_COMPLAINTS),
+    (texts.BTN_D_STAFF, texts.BTN_D_CALENDAR),
+    (texts.BTN_D_SURVEYS, texts.BTN_D_REPORT),
+    (texts.BTN_SUBJECTS, texts.BTN_SEARCH, texts.BTN_SUPPORT),
+)
 
 
-def main_menu(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    rows = [
-        [KeyboardButton(text=texts.BTN_MY), KeyboardButton(text=texts.BTN_SUBJECTS)],
-        [KeyboardButton(text=texts.BTN_TIMETABLE), KeyboardButton(text=texts.BTN_EXAMS)],
-        [KeyboardButton(text=texts.BTN_SEARCH), KeyboardButton(text=texts.BTN_LATEST)],
-        [KeyboardButton(text=texts.BTN_FAVS), KeyboardButton(text=texts.BTN_ACCOUNT)],
-        [KeyboardButton(text=texts.BTN_SUPPORT), KeyboardButton(text=texts.BTN_COMPLAINT)],
-    ]
+def main_menu(is_admin: bool = False, role: str | None = None) -> ReplyKeyboardMarkup:
+    """لوحة المفاتيح الثابتة حسب الدور: طالب، دكتور/معيد، أو العمادة."""
+    if role in (ROLE_DOCTOR, ROLE_ASSISTANT):
+        layout = _TEACHER_ROWS
+    elif role in DEAN_ROLES:
+        layout = _DEAN_ROWS
+    else:
+        layout = _STUDENT_ROWS
+    rows = [[KeyboardButton(text=t) for t in row] for row in layout]
     if is_admin:
         rows.append([KeyboardButton(text=texts.BTN_ADMIN)])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)

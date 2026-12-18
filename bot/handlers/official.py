@@ -142,7 +142,7 @@ async def ann_text(
     ann = Announcement(scope=data["scope"], target=data["target"], author_id=message.from_user.id, text=body)
     session.add(ann)
     await session.commit()
-    # العميد/رئيس القسم يعتمد بنفسه، وغيره يحتاج اعتماداً
+    # العمادة (عميد، نائب، رئيس دائرة) يعتمد بنفسه، وغيره يحتاج اعتماداً
     if roles.has_perm(await official.role_of(session, message.from_user.id), "announce.approve"):
         await official.publish(bot, ctx, session, ann, approver=message.from_user.id)
         await message.answer("✅ اعتُمد إعلانك وبدأ إرساله للطلاب.")
@@ -209,24 +209,32 @@ async def complaint_reply(
 # ---------- جهة الطالب: صندوق الشكاوى ----------
 
 
+COMPLAINT_LIMIT = "⏳ وصلت الحد اليومي للشكاوى، حاول غداً."
+COMPLAINT_PROMPT = (
+    "📮 <b>شكوى أو مقترح لعمادة الكلية</b>\n\n"
+    "✍️ اكتب شكواك أو مقترحك الآن.\n"
+    "👤 تصل للعمادة <b>باسمك ورقمك الجامعي وسنتك</b>، وسيصلك الرد هنا.\n/cancel للإلغاء"
+)
+
+
 @student_router.message(F.text == texts.BTN_COMPLAINT)
-async def complaint_start(message: Message, state: FSMContext) -> None:
+async def complaint_start(message: Message, state: FSMContext, session: AsyncSession) -> None:
     await state.clear()
-    await message.answer(
-        "📮 <b>شكوى أو مقترح لعمادة الكلية</b>\nكيف تريد إرسالها؟",
-        reply_markup=markup([[btn("👤 باسمي", OffCB(a="cp", v=0)), btn("🕶 مجهولة", OffCB(a="cp", v=1))]]),
-    )
+    if await official.complaints_today(session, message.from_user.id) >= official.COMPLAINTS_PER_DAY:
+        await message.answer(COMPLAINT_LIMIT)
+        return
+    await state.set_state(Complain.text)
+    await message.answer(COMPLAINT_PROMPT)
 
 
 @student_router.callback_query(OffCB.filter(F.a == "cp"))
-async def complaint_mode(call: CallbackQuery, callback_data: OffCB, state: FSMContext, session: AsyncSession) -> None:
+async def complaint_old_button(call: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    """أزرار «باسمي / مجهولة» في رسائل قديمة: الشكوى الآن باسم الطالب دائماً."""
     if await official.complaints_today(session, call.from_user.id) >= official.COMPLAINTS_PER_DAY:
-        await call.answer("⏳ وصلت الحد اليومي للشكاوى، حاول غداً.", show_alert=True)
+        await call.answer(COMPLAINT_LIMIT, show_alert=True)
         return
     await state.set_state(Complain.text)
-    await state.update_data(anonymous=bool(callback_data.v))
-    hint = "لن يظهر اسمك للعمادة، وسيصلك الرد هنا." if callback_data.v else "سيظهر اسمك وسنتك للعمادة."
-    await call.message.answer(f"✍️ اكتب شكواك أو مقترحك الآن. {hint}\n/cancel للإلغاء")
+    await call.message.answer(COMPLAINT_PROMPT)
     await call.answer()
 
 
@@ -245,12 +253,11 @@ async def complaint_send(
     if len(text) > official.MAX_COMPLAINT:
         await message.answer(texts.TOO_LONG)
         return
-    data = await state.get_data()
     await state.clear()
     if db_user is None or await official.complaints_today(session, db_user.tg_id) >= official.COMPLAINTS_PER_DAY:
-        await message.answer("⏳ وصلت الحد اليومي للشكاوى، حاول غداً.")
+        await message.answer(COMPLAINT_LIMIT)
         return
-    c = await official.file_complaint(bot, ctx, session, db_user, text, bool(data.get("anonymous")))
+    c = await official.file_complaint(bot, ctx, session, db_user, text)
     if c is None:
         await message.answer("⚠️ تعذر إيصال الشكوى حالياً، حاول لاحقاً.")
         return

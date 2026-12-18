@@ -28,8 +28,10 @@ from bot.db.models import (
 from bot.filters import SupportReply
 from bot.handlers.common import show
 from bot.keyboards import btn, markup, short
+from bot.services import feed
 from bot.services.contributions import pending_count as pending_contributions_count
 from bot.services.jobs import run_sync, send_backup
+from bot.services.notify import safe_send
 from bot.services.reports import send_weekly_report
 
 router = Router(name="admin_panel")
@@ -60,6 +62,7 @@ async def panel_view(session: AsyncSession, ctx: AppContext):
         [btn("📊 إحصائيات", AdmCB(a="stats")), btn("⚙️ الإعدادات", AdmCB(a="settings"))],
         [btn("👨‍🏫 الكادر والغروبات", AdmCB(a="staff")), btn("💾 نسخة احتياطية", AdmCB(a="backup"))],
         [btn("🗓 البرنامج الأسبوعي", TtCB(a="home")), btn("🏛 لوحة العمادة", DeanCB(a="home"))],
+        [btn("📢 غروب الإعلانات العامة", AdmCB(a="feed"))],
     ]
     return text, markup(rows)
 
@@ -171,6 +174,87 @@ async def set_backup_channel(message: Message, command: CommandObject, ctx: AppC
     await ctx.settings.set("backup_channel_id", int(arg))
     audit.info("admin %s set backup channel %s", message.from_user.id, arg)
     await message.answer("✅ ستصل النسخة الاحتياطية اليومية لهذه القناة أيضاً.")
+
+
+@router.message(Command("set_announce_group"))
+async def set_announce_group(message: Message, ctx: AppContext, bot: Bot) -> None:
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("أرسل هذا الأمر داخل غروب الإعلانات العامة، بعد إضافتي مشرفاً فيه.")
+        return
+    if message.chat.id in (ctx.admin_group_id, ctx.dean_group_id):
+        await message.answer("⚠️ هذه مجموعة الإدارة أو العمادة. أنشئ غروباً منفصلاً للإعلانات العامة.")
+        return
+    try:
+        notes = await feed.setup(bot, ctx, message.chat.id)
+    except feed.SetupError as e:
+        await message.answer(f"⚠️ {e}")
+        return
+    audit.info("admin %s set announce group %s", message.from_user.id, message.chat.id)
+    await message.answer(
+        "✅ تم اعتماد هذا الغروب كغروب الإعلانات العامة.\n"
+        "تُنشر فيه: الإعلانات الرسمية، إعلانات الدكاترة، التقويم الأكاديمي، وجدول الامتحانات.\n"
+        "الدخول بطلب انضمام، ويقبله البوت للمسجلين في البوت فقط."
+        + ("\n\n" + "\n".join(notes) if notes else "")
+    )
+    text, kb = _feed_view(ctx)
+    await safe_send(bot, message.from_user.id, text, reply_markup=kb)
+
+
+@router.message(Command("unset_announce_group"))
+async def unset_announce_group(message: Message, ctx: AppContext) -> None:
+    await ctx.settings.set("announce_group_id", "")
+    await ctx.settings.set("announce_group_link", "")
+    audit.info("admin %s unset announce group", message.from_user.id)
+    await message.answer("✅ أُلغي ربط غروب الإعلانات العامة.")
+
+
+def _feed_view(ctx: AppContext):
+    if ctx.announce_group_id and ctx.announce_group_link:
+        text = (
+            "📢 <b>غروب الإعلانات العامة</b> ✅\n\n"
+            f"🔗 الرابط: {ctx.announce_group_link}\n\n"
+            "تُنشر فيه الإعلانات الرسمية، إعلانات الدكاترة (وإلغاء المحاضرات)، التقويم، وجدول الامتحانات. "
+            "يصل زر الانضمام تلقائياً لكل طالب جديد عند قبوله، ويظهر في «👤 حسابي».\n"
+            "للطلاب الحاليين أرسل الرابط مرة واحدة 👇"
+        )
+        rows = [[btn("📣 أرسل الرابط لكل الطلاب", AdmCB(a="feedsend"))], back_to_panel()]
+    else:
+        text = (
+            "📢 <b>غروب الإعلانات العامة</b> ❌ غير مضبوط\n\n"
+            "1️⃣ أنشئ غروباً جديداً وأضفني <b>مشرفاً</b> بصلاحيات: دعوة المستخدمين، حظر المستخدمين.\n"
+            "2️⃣ أرسل داخله: <code>/set_announce_group</code>\n\n"
+            "سأغلق الكتابة على الأعضاء وأنشئ رابط انضمام يقبله البوت للطلاب المسجلين فقط."
+        )
+        rows = [back_to_panel()]
+    return text, markup(rows)
+
+
+@router.callback_query(AdmCB.filter(F.a == "feed"))
+async def adm_feed(call: CallbackQuery, ctx: AppContext) -> None:
+    await show(call, *_feed_view(ctx))
+
+
+@router.callback_query(AdmCB.filter(F.a == "feedsend"))
+async def adm_feed_send_confirm(call: CallbackQuery) -> None:
+    await show(call, "📣 سيصل رابط غروب الإعلانات لكل طالب مقبول في رسالة واحدة. متابعة؟", markup([
+        [btn("📣 نعم، أرسل", AdmCB(a="feedyes")), btn("❌ لا", AdmCB(a="feed"))],
+    ]))
+
+
+@router.callback_query(AdmCB.filter(F.a == "feedyes"))
+async def adm_feed_send(call: CallbackQuery, ctx: AppContext, bot: Bot) -> None:
+    if not ctx.announce_group_id:
+        await call.answer("⚠️ الغروب غير مضبوط.", show_alert=True)
+        return
+    await call.answer("⏳ بدأ الإرسال…")
+    chat_id = call.message.chat.id
+
+    async def job() -> None:
+        sent = await feed.send_link_to_students(bot, ctx)
+        audit.info("admin %s sent announce group link to %s students", call.from_user.id, sent)
+        await bot.send_message(chat_id, f"✅ وصل رابط غروب الإعلانات لـ {sent} طالب.")
+
+    ctx.spawn(job())
 
 
 @router.message(Command("unset_dean_group"))

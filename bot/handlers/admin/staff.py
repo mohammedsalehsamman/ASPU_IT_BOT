@@ -1,7 +1,7 @@
 """👨‍🏫 الكادر والغروبات: دعوة الدكاترة والعمادة برابط رسمي، تعيين المواد، وإنشاء غروبات المواد.
 
-إدارة الكادر (manage_router) متاحة للأدمن وللعميد ورئيس القسم، لكن العمادة تدير الدكاترة والمعيدين
-والمندوبين فقط. إنشاء الغروبات وحمايتها (router) للأدمن فقط."""
+إدارة الكادر (manage_router) متاحة للأدمن وللعميد ونائبه ورئيس الدائرة، لكن العمادة تدير الدكاترة والمعيدين
+فقط. إنشاء الغروبات وحمايتها (router) للأدمن فقط."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ class Invite(StatesGroup):
 
 
 def _back_home(is_admin: bool) -> list:
-    """زر الرجوع: لوحة الإدارة للأدمن، ولوحة العمادة للعميد ورئيس القسم."""
+    """زر الرجوع: لوحة الإدارة للأدمن، ولوحة العمادة للعميد ونائبه ورئيس الدائرة."""
     return back_to_panel() if is_admin else [btn("🔙 لوحة العمادة", DeanCB(a="home"))]
 
 
@@ -65,7 +65,7 @@ async def _menu_view(session: AsyncSession, ctx: AppContext, is_admin: bool = Tr
     text = "\n".join(lines)
     rows = [[btn("➕ دعوة عضو كادر", StaffCB(a="new"))]]
     for st in staff[:40]:
-        label = roles.ROLE_LABELS[st.role].split()[0]
+        label = roles.role_label(st.role).split()[0]
         rows.append([btn(short(f"{label} {st.official_name}"), StaffCB(a="card", id=st.tg_id))])
     if not is_admin:
         rows.append(_back_home(False))
@@ -95,7 +95,7 @@ async def staff_menu_any(
 
 
 async def _target(session: AsyncSession, staff_id: int, is_admin: bool) -> Staff | None:
-    """عضو كادر يملك صاحب الطلب إدارته. العمادة لا تدير العميد ولا رئيس القسم."""
+    """عضو كادر يملك صاحب الطلب إدارته. العمادة لا تدير أدوار العمادة نفسها."""
     st = await session.get(Staff, staff_id)
     if st is None or not roles.can_manage_role(st.role, is_admin=is_admin):
         return None
@@ -151,7 +151,7 @@ async def invite_create(
     invite = await roles.create_invite(session, data["role"], name, message.from_user.id)
     link = roles.invite_link(ctx.bot_username, invite.token)
     await message.answer(
-        f"✅ رابط دعوة لـ <b>{html.escape(invite.official_name)}</b> ({roles.ROLE_LABELS[invite.role]})\n\n"
+        f"✅ رابط دعوة لـ <b>{html.escape(invite.official_name)}</b> ({roles.role_label(invite.role)})\n\n"
         f"<code>{link}</code>\n\n"
         f"⏳ صالح {roles.INVITE_TTL_HOURS} ساعة ويعمل <b>مرة واحدة</b> فقط. أرسله له عبر قناة رسمية.",
         reply_markup=markup([[btn("🔙 الكادر", StaffCB(a="menu"))]]),
@@ -171,7 +171,7 @@ async def _card_view(session: AsyncSession, staff_id: int, is_admin: bool = True
         .where(SubjectStaff.staff_id == staff_id).order_by(Subject.year, Subject.code)
     )).all()
     lines = [
-        f"{roles.ROLE_LABELS[st.role]}",
+        f"{roles.role_label(st.role)}",
         f"👤 <b>{html.escape(st.official_name)}</b>",
         f"🆔 <code>{st.tg_id}</code>",
         "",
@@ -238,7 +238,7 @@ async def staff_toggle_subject(
                "assigned" if assigned else "unassigned", subject.id, staff.tg_id)
     group = await groups.get_group(session, subject.id)
     if group is not None and staff.role in roles.GROUP_ADMIN_ROLES:
-        ok = await groups.promote_staff(bot, group.chat_id, staff.tg_id, promote=assigned, role=staff.role)
+        ok = await groups.promote_staff(bot, group.chat_id, staff.tg_id, promote=assigned)
         if assigned and not ok and group.invite_link:
             await safe_send(
                 bot, staff.tg_id,

@@ -180,7 +180,8 @@ async def test_dean_answers_complaint_from_panel(app):
     assert any("سيتم إصلاحه" in t for t in texts_to(app, STUDENT))
 
 
-async def test_anonymous_complaint_hides_name(app):
+async def test_legacy_anonymous_complaint_still_hides_name(app):
+    """شكاوى أُرسلت «مجهولة» قبل إلغاء الخيار تبقى كما وُعد أصحابها."""
     cid = await _complaint(app, anonymous=True)
     await app.feed(callback_update(DEAN, DeanCB(a="c", id=cid)))
     screen = last_screen(app)

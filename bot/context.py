@@ -60,6 +60,15 @@ class AppContext:
         return self.settings.get_int("announce_channel_id")
 
     @property
+    def announce_group_id(self) -> int | None:
+        """غروب الإعلانات العامة (انظر services/feed.py)."""
+        return self.settings.get_int("announce_group_id")
+
+    @property
+    def announce_group_link(self) -> str:
+        return self.settings.get("announce_group_link")
+
+    @property
     def backup_channel_id(self) -> int | None:
         return self.settings.get_int("backup_channel_id")
 

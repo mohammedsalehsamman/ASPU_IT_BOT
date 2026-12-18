@@ -11,7 +11,7 @@ from aiogram.enums import ChatType
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,7 @@ student_router.callback_query.filter(IsApproved())
 
 class Upload(StatesGroup):
     file = State()
+    pick = State()  # ملف أُرسل مباشرة: بانتظار اختيار المادة
     title = State()
 
 
@@ -69,20 +70,53 @@ async def _own_subject(session: AsyncSession, staff: Staff, subject_id: int) -> 
 # ---------- لوحة الكادر ----------
 
 
-async def _panel_view(session: AsyncSession, staff: Staff):
+NO_SUBJECTS = "📭 لم تُعيَّن لك مواد بعد. ستظهر هنا فور تعيينها من الإدارة."
+
+
+async def own_subjects(session: AsyncSession, staff: Staff) -> list[Subject]:
+    """المواد المعيّنة لهذا الكادر (غير المحذوفة)، مرتبة حسب السنة والرمز."""
     ids = await roles.staff_subject_ids(session, staff.tg_id)
-    subjects = (
-        await session.scalars(select(Subject).where(Subject.id.in_(ids)).order_by(Subject.year, Subject.code))
-    ).all() if ids else []
+    if not ids:
+        return []
+    rows = await session.scalars(
+        select(Subject).where(Subject.id.in_(ids), Subject.removed.is_(False)).order_by(Subject.year, Subject.code)
+    )
+    return list(rows.all())
+
+
+def _contact_rows(prefs, back: int) -> list:
+    return [
+        [btn(f"📨 التواصل: {teaching.MODE_LABELS[prefs.contact_mode]}", TchCB(a="mode", p=back))],
+        [btn("🔔 استقبال رسائل الطلاب: " + ("مفتوح" if prefs.accepting else "متوقف"), TchCB(a="acc", p=back))],
+    ]
+
+
+async def _panel_view(session: AsyncSession, staff: Staff):
+    subjects = await own_subjects(session, staff)
     prefs = await teaching.get_prefs(session, staff.tg_id)
     text = (
         f"🎓 <b>لوحة الكادر</b>\n👤 {html.escape(staff.official_name)} ✅\n\n"
-        + ("اختر المادة 👇" if subjects else "📭 لم تُعيَّن لك مواد بعد. تواصل مع الإدارة.")
+        + ("اختر المادة 👇" if subjects else NO_SUBJECTS)
     )
     rows = [[btn(short(s.title), TchCB(a="sj", sid=s.id))] for s in subjects]
-    rows.append([btn(f"📨 التواصل: {teaching.MODE_LABELS[prefs.contact_mode]}", TchCB(a="mode"))])
-    rows.append([btn("🔔 استقبال رسائل الطلاب: " + ("مفتوح" if prefs.accepting else "متوقف"), TchCB(a="acc"))])
+    rows += _contact_rows(prefs, back=0)
     return text, markup(rows)
+
+
+async def contact_view(session: AsyncSession, staff: Staff):
+    prefs = await teaching.get_prefs(session, staff.tg_id)
+    text = (
+        "⚙️ <b>إعدادات التواصل مع الطلاب</b>\n\n"
+        "📨 <b>طريقة التواصل:</b> عبر البوت (حسابك مخفي وترد بـ Reply)، أو مباشرة على حسابك، أو الاثنان.\n"
+        "🔔 <b>الاستقبال:</b> أوقفه مؤقتاً إذا لم تعد تريد رسائل جديدة.\n\n"
+        "اضغط على الزر لتغييره 👇"
+    )
+    return text, markup(_contact_rows(prefs, back=1))
+
+
+async def _after_toggle(call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff) -> None:
+    view = contact_view if callback_data.p == 1 else _panel_view
+    await show(call, *await view(session, staff))
 
 
 @router.message(Command("staff"))
@@ -99,21 +133,21 @@ async def panel_home(call: CallbackQuery, session: AsyncSession, staff: Staff, s
 
 
 @router.callback_query(TchCB.filter(F.a == "mode"))
-async def toggle_mode(call: CallbackQuery, session: AsyncSession, staff: Staff) -> None:
+async def toggle_mode(call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff) -> None:
     prefs = await teaching.get_prefs(session, staff.tg_id)
     prefs.contact_mode = teaching.next_mode(prefs.contact_mode)
     if prefs.contact_mode != "relay" and not call.from_user.username:
         await call.answer("⚠️ ليس لحسابك username، لذلك سيتواصل الطلاب عبر البوت فقط.", show_alert=True)
     await session.commit()
-    await show(call, *await _panel_view(session, staff))
+    await _after_toggle(call, callback_data, session, staff)
 
 
 @router.callback_query(TchCB.filter(F.a == "acc"))
-async def toggle_accepting(call: CallbackQuery, session: AsyncSession, staff: Staff) -> None:
+async def toggle_accepting(call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff) -> None:
     prefs = await teaching.get_prefs(session, staff.tg_id)
     prefs.accepting = not prefs.accepting
     await session.commit()
-    await show(call, *await _panel_view(session, staff))
+    await _after_toggle(call, callback_data, session, staff)
 
 
 @router.callback_query(TchCB.filter(F.a == "sj"))
@@ -148,12 +182,73 @@ async def upload_start(
     if subject is None:
         await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
         return
+    await call.message.answer(await begin_upload(state, subject))
+    await call.answer()
+
+
+async def begin_upload(state: FSMContext, subject: Subject) -> str:
     await state.set_state(Upload.file)
     await state.update_data(sid=subject.id)
-    await call.message.answer(
-        f"📤 أرسل الملف الآن كمستند (File) لمادة <b>{html.escape(subject.title)}</b>.\n/cancel للإلغاء"
+    return f"📤 أرسل الملف الآن كمستند (File) لمادة <b>{html.escape(subject.title)}</b>.\n/cancel للإلغاء"
+
+
+def _title_prompt(subject: Subject) -> str:
+    return (
+        f"📚 <b>{html.escape(subject.title)}</b>\n"
+        "✍️ أرسل <b>عنواناً</b> للملف (أو <code>-</code> لاستخدام اسمه).\n/cancel للإلغاء"
     )
-    await call.answer()
+
+
+@router.message(StateFilter(None), F.document)
+async def upload_direct(message: Message, session: AsyncSession, staff: Staff, state: FSMContext) -> None:
+    """الدكتور يرسل ملفاً مباشرة بلا أزرار: نسأله عن المادة (أو نتخطى السؤال إن كانت مادة واحدة)."""
+    doc = message.document
+    if teaching.is_blocked_file(doc.file_name):
+        await message.answer("🚫 هذا النوع من الملفات غير مسموح. أرسل PDF أو عرضاً أو مستنداً.")
+        return
+    subjects = await own_subjects(session, staff)
+    if not subjects:
+        await message.answer(NO_SUBJECTS)
+        return
+    await state.update_data(
+        file_id=doc.file_id, file_name=doc.file_name or "", mime=doc.mime_type or "", size=doc.file_size
+    )
+    if len(subjects) == 1:
+        await state.update_data(sid=subjects[0].id)
+        await state.set_state(Upload.title)
+        await message.answer(_title_prompt(subjects[0]))
+        return
+    await state.set_state(Upload.pick)
+    rows = [[btn(short(s.title), TchCB(a="upf", sid=s.id))] for s in subjects]
+    rows.append([btn(texts.BTN_CANCEL, TchCB(a="cancel"))])
+    await message.answer("📚 لأي مادة هذا الملف؟", reply_markup=markup(rows))
+
+
+@router.callback_query(TchCB.filter(F.a == "upf"), StateFilter(Upload.pick))
+async def upload_pick(
+    call: CallbackQuery, callback_data: TchCB, session: AsyncSession, staff: Staff, state: FSMContext
+) -> None:
+    subject = await _own_subject(session, staff, callback_data.sid)
+    if subject is None:
+        await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
+        return
+    await state.update_data(sid=subject.id)
+    await state.set_state(Upload.title)
+    await show(call, _title_prompt(subject))
+
+
+@router.callback_query(TchCB.filter(F.a == "upf"))
+async def upload_pick_stale(call: CallbackQuery) -> None:
+    await call.answer("انتهت صلاحية هذه الخطوة، أرسل الملف من جديد.", show_alert=True)
+
+
+@router.message(Upload.pick)
+async def upload_pick_expected(message: Message, state: FSMContext) -> None:
+    if message.text and message.text.startswith("/"):
+        await state.clear()
+        await message.answer(texts.CANCELLED)
+        return
+    await message.answer("👆 اختر المادة من الأزرار، أو /cancel للإلغاء.")
 
 
 @router.message(Upload.file, F.document)
@@ -226,24 +321,34 @@ async def announce_start(
     if subject is None:
         await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
         return
-    if callback_data.a == "cx":
+    text, kb = await begin_announce(state, session, ctx, subject, callback_data.a)
+    if kb is not None:
+        await show(call, text, kb)
+        return
+    await call.message.answer(text)
+    await call.answer()
+
+
+async def begin_announce(
+    state: FSMContext, session: AsyncSession, ctx: AppContext, subject: Subject, action: str
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """ann: إعلان • cx: إلغاء/نقل (يختار موعداً من البرنامج إن وُجد) • cxt: إلغاء نصي."""
+    if action == "cx":
         # للمادة برنامج أسبوعي: يختار الدكتور الموعد فيُسجَّل في برنامج الطلاب ويُعلن
         from bot.handlers.timetable import occurrence_picker
 
         picker = await occurrence_picker(session, ctx, subject)
         if picker is not None:
             await state.clear()
-            await show(call, *picker)
-            return
-    kind = "cancel" if callback_data.a in ("cx", "cxt") else "ann"
+            return picker
+    kind = "cancel" if action in ("cx", "cxt") else "ann"
     await state.set_state(Announce.text)
     await state.update_data(sid=subject.id, kind=kind)
     hint = (
         "اكتب تفاصيل الإلغاء أو التأجيل (المحاضرة، الموعد الجديد إن وُجد)."
         if kind == "cancel" else "اكتب نص الإعلان."
     )
-    await call.message.answer(f"{hint}\n📚 {html.escape(subject.title)}\n\n/cancel للإلغاء")
-    await call.answer()
+    return f"{hint}\n📚 {html.escape(subject.title)}\n\n/cancel للإلغاء", None
 
 
 @router.message(Announce.text, F.text)

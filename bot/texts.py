@@ -15,6 +15,27 @@ BTN_COMPLAINT = "📮 شكوى / مقترح"
 BTN_TIMETABLE = "🗓 برنامجي"
 BTN_ADMIN = "🛠 لوحة الإدارة"
 
+# ---------- أزرار الدكتور والمعيد ----------
+BTN_T_SUBJECTS = "📚 موادي التدريسية"
+BTN_T_UPLOAD = "📤 رفع محتوى"
+BTN_T_ANNOUNCE = "📢 إعلان للطلاب"
+BTN_T_CANCEL = "⛔ إلغاء/نقل محاضرة"
+BTN_T_HW = "📝 وظيفة جديدة"
+BTN_T_SUBMISSIONS = "📥 التسليمات"
+BTN_T_CONTACT = "⚙️ إعدادات التواصل"
+TEACHER_BUTTONS = (
+    BTN_T_SUBJECTS, BTN_T_UPLOAD, BTN_T_ANNOUNCE, BTN_T_CANCEL, BTN_T_HW, BTN_T_SUBMISSIONS, BTN_T_CONTACT,
+)
+
+# ---------- أزرار العميد ونائبه ورئيس الدائرة ----------
+BTN_D_ANNOUNCE = "📌 إعلان رسمي"
+BTN_D_COMPLAINTS = "📮 الشكاوى"
+BTN_D_STAFF = "👨‍🏫 الكادر"
+BTN_D_CALENDAR = "📆 التقويم الأكاديمي"
+BTN_D_SURVEYS = "📊 الاستبيانات"
+BTN_D_REPORT = "📈 تقرير الآن"
+DEAN_BUTTONS = (BTN_D_ANNOUNCE, BTN_D_COMPLAINTS, BTN_D_STAFF, BTN_D_CALENDAR, BTN_D_SURVEYS, BTN_D_REPORT)
+
 BTN_BACK = "🔙 رجوع"
 BTN_YEARS = "🗂 كل السنوات"
 BTN_CANCEL = "❌ إلغاء"

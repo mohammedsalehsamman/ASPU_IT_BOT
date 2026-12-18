@@ -82,10 +82,14 @@ async def hw_start(
     if subject is None:
         await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
         return
+    await call.message.answer(await begin_hw(state, subject))
+    await call.answer()
+
+
+async def begin_hw(state: FSMContext, subject: Subject) -> str:
     await state.set_state(Hw.title)
     await state.update_data(sid=subject.id)
-    await call.message.answer(f"📝 وظيفة جديدة لمادة <b>{html.escape(subject.title)}</b>\nاكتب <b>عنوان</b> الوظيفة:\n/cancel للإلغاء")
-    await call.answer()
+    return f"📝 وظيفة جديدة لمادة <b>{html.escape(subject.title)}</b>\nاكتب <b>عنوان</b> الوظيفة:\n/cancel للإلغاء"
 
 
 @teacher_router.message(Hw.title, F.text)
@@ -179,12 +183,17 @@ async def submissions_menu(call: CallbackQuery, callback_data: AsgCB, session: A
     if subject is None:
         await call.answer("⚠️ هذه المادة غير معيّنة لك.", show_alert=True)
         return
+    await show(call, *await submissions_list_view(session, subject))
+
+
+async def submissions_list_view(session: AsyncSession, subject: Subject):
     items = (await session.scalars(
         select(Assignment).where(Assignment.subject_id == subject.id).order_by(Assignment.id.desc()).limit(15)
     )).all()
     rows = [[btn(short(a.title, 40), AsgCB(a="sub", id=a.id))] for a in items]
     rows.append([btn(texts.BTN_BACK, TchCB(a="sj", sid=subject.id))])
-    await show(call, "📥 اختر الوظيفة:" if items else "📭 لا توجد وظائف بعد.", markup(rows))
+    title = f"📥 <b>{html.escape(subject.title)}</b>\n"
+    return title + ("اختر الوظيفة:" if items else "📭 لا توجد وظائف بعد."), markup(rows)
 
 
 async def _own_assignment(session: AsyncSession, staff: Staff, assignment_id: int) -> Assignment | None:

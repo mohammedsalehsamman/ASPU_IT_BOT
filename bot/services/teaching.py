@@ -30,7 +30,7 @@ from bot.db.models import (
     UserSubject,
 )
 from bot.keyboards import btn, markup
-from bot.services import groups
+from bot.services import feed, groups
 from bot.services.notify import safe_send
 from bot.services.ratelimit import bulk_limiter
 
@@ -119,6 +119,7 @@ async def announce(bot: Bot, ctx: AppContext, subject: Subject, staff: Staff, ki
             sent += 1
     if group is not None and group.chat_id < 0 and group.status == "active":
         await safe_send(bot, group.chat_id, text)
+    await feed.post(bot, ctx, text)
     log.info("staff %s sent %s to %d subscribers of subject %s", staff.tg_id, kind, sent, subject.id)
     return sent
 

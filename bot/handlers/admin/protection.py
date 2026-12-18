@@ -36,7 +36,7 @@ def _prot_view(ctx: AppContext):
     words = moderation.banned_words(ctx)
     text = (
         "🛡 <b>حماية غروبات المواد</b>\n\n"
-        "تُطبَّق على الطلاب فقط (الكادر والمندوبون والإدارة مستثنون). "
+        "تُطبَّق على الطلاب فقط (الكادر والإدارة مستثنون). "
         f"بعد {moderation.WARN_LIMIT} مخالفات: كتم {moderation.MUTE_HOURS} ساعة.\n"
         f"🌙 الوضع الليلي يُغلق الكتابة من {moderation.NIGHT_START_HOUR}:00 إلى {moderation.NIGHT_END_HOUR}:00.\n\n"
         f"🚫 الكلمات المحظورة: {len(words)}"

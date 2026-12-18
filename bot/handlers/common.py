@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def show(call: CallbackQuery, text: str, kb: InlineKeyboardMarkup | None = None) -> None:
@@ -36,3 +37,12 @@ async def edit_review_message(
             await bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=None)
     except TelegramBadRequest:
         pass
+
+
+async def menu_for(session: AsyncSession, user_id: int, is_admin: bool) -> ReplyKeyboardMarkup:
+    """لوحة المفاتيح الثابتة حسب دور الشخص. تُستدعى عند عرض القائمة فقط، لا مع كل ضغطة."""
+    from bot.db.models import Staff
+    from bot.keyboards import main_menu
+
+    staff = await session.get(Staff, user_id)
+    return main_menu(is_admin, staff.role if staff else None)

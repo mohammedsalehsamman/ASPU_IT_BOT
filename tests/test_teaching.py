@@ -175,7 +175,9 @@ async def test_cannot_upload_to_unassigned_subject_even_with_forged_button(app):
     await app.feed(document_update(DOCTOR, "x.pdf"))
     await app.feed(message_update(DOCTOR, "عنوان"))
     async with app.sm() as s:
-        assert await s.scalar(select(CourseMaterial)) is None
+        # الملف التالي يذهب لمادته الوحيدة عبر الرفع المباشر، ولا شيء يصل للمادة المزوّرة
+        materials = (await s.scalars(select(CourseMaterial))).all()
+        assert all(m.subject_id == subj.id for m in materials)
 
 
 async def test_assignment_removed_mid_upload_blocks_publish(app):
